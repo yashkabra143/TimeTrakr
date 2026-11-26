@@ -45,13 +45,22 @@ function UserAvatar({ user, size = "sm" }: { user: any; size?: "sm" | "md" }) {
   const textSize = size === "sm" ? "text-[10px]" : "text-sm";
   const initial = (user?.fullName || user?.username || "?").charAt(0).toUpperCase();
 
-  if (user?.profilePicture) {
+  // Show the initial until the photo has loaded (no blank/placeholder flash), and
+  // keep it if the photo fails.
+  const [photoState, setPhotoState] = useState<"loading" | "loaded" | "failed">("loading");
+  if (user?.profilePicture && photoState !== "failed") {
     return (
-      <img
-        src={user.profilePicture}
-        alt={user.fullName || user.username}
-        className={cn(dim, "rounded-full object-cover")}
-      />
+      <span className={cn(dim, "relative rounded-full shrink-0 bg-primary/15 border border-primary/30 flex items-center justify-center overflow-hidden")}>
+        {photoState !== "loaded" && <span className={cn(textSize, "font-bold font-mono text-primary")} aria-hidden="true">{initial}</span>}
+        <img
+          src={user.profilePicture}
+          alt={user.fullName || user.username}
+          decoding="async"
+          onLoad={() => setPhotoState("loaded")}
+          onError={() => setPhotoState("failed")}
+          className={cn("absolute inset-0 w-full h-full rounded-full object-cover transition-opacity duration-200", photoState === "loaded" ? "opacity-100" : "opacity-0")}
+        />
+      </span>
     );
   }
   return (
@@ -159,13 +168,17 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <div className="hidden sm:block">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <button className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-muted/60 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50">
+                  <button
+                    aria-label={`Account menu for ${user?.fullName || user?.username || "you"}`}
+                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-muted/60 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50">
                     <UserAvatar user={user} size="sm" />
                     <span
-                      className="hidden md:inline text-sm font-semibold capitalize max-w-[120px] truncate"
+                      className="hidden md:inline text-sm font-semibold capitalize max-w-[160px] truncate"
                       style={{ fontFamily: "'Manrope', sans-serif" }}
+                      title={user?.fullName || user?.username}
                     >
-                      {user?.fullName || user?.username}
+                      {/* First name only, so it fits without being cut off. */}
+                      {(user?.fullName || user?.username || "").split(" ")[0]}
                     </span>
                     <ChevronDown className="w-3.5 h-3.5 text-muted-foreground/70 ml-0.5" />
                   </button>

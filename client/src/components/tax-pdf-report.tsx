@@ -173,7 +173,7 @@ export function TaxPDFReport({ data }: { data: TaxReportData }) {
           <Text style={styles.sectionTitle}>Tax Liability Estimate</Text>
           <View style={styles.table}>
             <View style={styles.tableRow}>
-              <Text style={styles.cell}>Tax Slab Rate</Text>
+              <Text style={styles.cell}>Effective Tax Rate (new regime, incl. cess)</Text>
               <Text style={styles.cellRight}>{data.taxSlabRate}%</Text>
             </View>
             <View style={styles.tableRow}>

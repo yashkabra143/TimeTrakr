@@ -5,13 +5,14 @@ import { ProGate } from "@/components/pro-gate";
 import { UpgradeModal } from "@/components/upgrade-modal";
 import { useToast } from "@/hooks/use-toast";
 import { useIsPro } from "@/lib/hooks";
-import { downloadTaxPDF, type TaxReportData } from "@/components/tax-pdf-report";
+import type { TaxReportData } from "@/components/tax-pdf-report";
 import {
   Calculator, Receipt, FileText, Plus, Trash2, Printer,
   TrendingUp, AlertCircle, CheckCircle2, Clock, ChevronDown,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { newRegimeTax, taxableIncome, ADVANCE_TAX_THRESHOLD, REBATE_LIMIT } from "@shared/tax";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -57,13 +58,27 @@ function fmt(n: number, currency = "₹") {
   return `${currency}${Math.round(n).toLocaleString("en-IN")}`;
 }
 
-function apiRequest(method: string, url: string, body?: unknown) {
-  return fetch(url, {
+async function apiRequest(method: string, url: string, body?: unknown) {
+  const r = await fetch(url, {
     method,
     credentials: "include",
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
-  }).then((r) => (r.status === 204 ? null : r.json()));
+  });
+  if (r.status === 204) return null;
+  const data = await r.json().catch(() => null);
+  if (!r.ok) {
+    const first = data?.errors?.[0]?.message;
+    throw new Error(first || data?.message || `Request failed (${r.status})`);
+  }
+  return data;
+}
+
+const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+const USE_44ADA_KEY = "timetrakr.tax.use44ADA";
+
+function readUse44ADA(): boolean {
+  try { return localStorage.getItem(USE_44ADA_KEY) === "1"; } catch { return false; }
 }
 
 // ── Sub-components ─────────────────────────────────────────────────────────
@@ -111,6 +126,11 @@ export default function TaxPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
   const isPro = useIsPro();
+  const [use44ADA, setUse44ADAState] = useState(readUse44ADA);
+  const setUse44ADA = (v: boolean) => {
+    setUse44ADAState(v);
+    try { localStorage.setItem(USE_44ADA_KEY, v ? "1" : "0"); } catch { /* preference only */ }
+  };
 
   // ── Data fetching ─────────────────────────────────────────────────────────
   const { data: entries = [] } = useQuery<any[]>({ queryKey: ["/api/entries"], queryFn: () => apiRequest("GET", "/api/entries") });
@@ -130,7 +150,7 @@ export default function TaxPage() {
       setShowTdsForm(false);
       setTdsForm({ deductorName: "", panNumber: "", amount: "", grossAmount: "", certificateNumber: "", date: "", quarter: "" });
     },
-    onError: () => toast({ title: "Failed to add entry", variant: "destructive" }),
+    onError: (err: Error) => toast({ title: "Could not add certificate", description: err.message, variant: "destructive" }),
   });
 
   // ── Computations ──────────────────────────────────────────────────────────
@@ -140,19 +160,23 @@ export default function TaxPage() {
     const grossUsd = fyEntries.reduce((s, e) => s + (e.grossUsd ?? 0), 0);
     const netUsd = fyEntries.reduce((s, e) => s + (e.netUsd ?? 0), 0);
     const netInr = fyEntries.reduce((s, e) => s + (e.netInr ?? 0), 0);
+    const grossInr = fyEntries.reduce((s, e) => s + (e.grossUsd ?? 0) * (e.exchangeRate ?? 0), 0);
     const platformTdsInr = fyEntries.reduce((s, e) => s + (e.deductionTds ?? 0) * (e.exchangeRate ?? 0), 0);
     const gstPaidInr = fyEntries.reduce((s, e) => s + (e.deductionGst ?? 0) * (e.exchangeRate ?? 0), 0);
-    return { grossUsd, netUsd, netInr, platformTdsInr, gstPaidInr };
+    return { grossUsd, netUsd, netInr, grossInr, platformTdsInr, gstPaidInr };
   }, [fyEntries]);
 
-  const taxSlabRate = deductions?.taxSlabRate ?? 30;
   const isGstRegistered = deductions?.isGstRegistered ?? false;
 
-  // Advance tax: project annual income from YTD
-  const { fromDate } = useMemo(() => ({ fromDate: fyRange(fy).from }), [fy]);
-  const monthsElapsed = Math.max(1, (today.getTime() - fromDate.getTime()) / (1000 * 60 * 60 * 24 * 30.44));
+  // Advance tax: project annual income from YTD (a past FY is already complete).
+  const { fromDate, toDate } = useMemo(() => ({ fromDate: fyRange(fy).from, toDate: fyRange(fy).to }), [fy]);
+  const fyOver = today > toDate;
+  const monthsElapsed = fyOver ? 12 : Math.min(12, Math.max(1, (today.getTime() - fromDate.getTime()) / (1000 * 60 * 60 * 24 * 30.44)));
   const projectedAnnualInr = (totals.netInr / monthsElapsed) * 12;
-  const estimatedTax = projectedAnnualInr * (taxSlabRate / 100);
+  const projectedGrossInr = (totals.grossInr / monthsElapsed) * 12;
+  const projectedTaxable = taxableIncome({ grossInr: projectedGrossInr, netInr: projectedAnnualInr, use44ADA });
+  const taxCalc = newRegimeTax(projectedTaxable);
+  const estimatedTax = taxCalc.totalTax;
 
   // Quarterly GST (platform GST paid = ITC)
   const quarterlyGst = useMemo(() => {
@@ -170,13 +194,17 @@ export default function TaxPage() {
     [tdsEntries, fy]
   );
   const indianTdsTotal = fyTdsEntries.reduce((s, e) => s + (e.amount ?? 0), 0);
+  const tdsCredit = totals.platformTdsInr + indianTdsTotal;
+  const taxAfterTds = Math.max(0, estimatedTax - tdsCredit);
+  const advanceTaxNeeded = taxAfterTds >= ADVANCE_TAX_THRESHOLD;
 
   // Advance tax installment due dates (relative to chosen FY)
   const installments = useMemo(() => {
     return ADVANCE_TAX_INSTALLMENTS.map((inst, i) => {
       const prevCum = i === 0 ? 0 : ADVANCE_TAX_INSTALLMENTS[i - 1].cumPct;
-      const payNow = ((inst.cumPct - prevCum) / 100) * estimatedTax;
-      const cumPay = (inst.cumPct / 100) * estimatedTax;
+      const base = advanceTaxNeeded ? taxAfterTds : 0;
+      const payNow = ((inst.cumPct - prevCum) / 100) * base;
+      const cumPay = (inst.cumPct / 100) * base;
       // Due date year: Q4 uses fy.end year, others use fy.start year
       const dueYear = inst.dueMonth === 2 ? fy.end : fy.start;
       const dueDate = new Date(dueYear, inst.dueMonth, inst.dueDay);
@@ -187,20 +215,34 @@ export default function TaxPage() {
       });
       return { ...inst, payNow, cumPay, dueDate, isPast, isNext };
     });
-  }, [estimatedTax, fy, today]);
+  }, [taxAfterTds, advanceTaxNeeded, fy, today]);
 
   const availableFYs = [currentFY, { start: currentFY.start - 1, end: currentFY.end - 1 }];
 
   function handleAddTds(e: React.FormEvent) {
     e.preventDefault();
-    if (!tdsForm.deductorName || !tdsForm.amount || !tdsForm.grossAmount || !tdsForm.date || !tdsForm.quarter) {
-      toast({ title: "Fill all required fields", variant: "destructive" }); return;
+    const fail = (description: string) => toast({ title: "Check the certificate", description, variant: "destructive" });
+    if (!tdsForm.deductorName.trim() || !tdsForm.amount || !tdsForm.grossAmount || !tdsForm.date || !tdsForm.quarter) {
+      return fail("Fill all required fields.");
+    }
+    const amount = Number(tdsForm.amount);
+    const gross = Number(tdsForm.grossAmount);
+    if (!(gross > 0)) return fail("Gross invoice must be greater than 0.");
+    if (!(amount >= 0)) return fail("TDS amount cannot be negative.");
+    if (amount > gross) return fail("TDS cannot be more than the gross invoice.");
+    const pan = tdsForm.panNumber.trim().toUpperCase();
+    if (pan && !PAN_RE.test(pan)) return fail("PAN must look like ABCDE1234F.");
+    const date = new Date(tdsForm.date + "T00:00:00");
+    if (date > today) return fail("Date cannot be in the future.");
+    if (!inFY(date, fy)) return fail(`Date must be within ${fyLabel(fy)} (1 Apr ${fy.start} – 31 Mar ${fy.end}).`);
+    if (quarterOfDate(date, fy) !== tdsForm.quarter) {
+      return fail(`${tdsForm.date} falls in ${quarterOfDate(date, fy)}, not ${tdsForm.quarter}.`);
     }
     addTds.mutate({
-      deductorName: tdsForm.deductorName,
-      panNumber: tdsForm.panNumber || null,
-      amount: Number(tdsForm.amount),
-      grossAmount: Number(tdsForm.grossAmount),
+      deductorName: tdsForm.deductorName.trim(),
+      panNumber: pan || null,
+      amount,
+      grossAmount: gross,
       certificateNumber: tdsForm.certificateNumber || null,
       quarter: tdsForm.quarter,
       date: tdsForm.date,
@@ -222,7 +264,7 @@ export default function TaxPage() {
         netInr: totals.netInr,
         platformTdsInr: totals.platformTdsInr,
         gstPaidInr: totals.gstPaidInr,
-        taxSlabRate,
+        taxSlabRate: Math.round(taxCalc.effectiveRate * 10) / 10,
         estimatedTax,
         projectedAnnualInr,
         installments: installments.map(inst => ({
@@ -235,7 +277,7 @@ export default function TaxPage() {
         isGstRegistered,
         quarterlyGst,
         indianTdsTotal,
-        totalTdsCredit: totals.platformTdsInr + indianTdsTotal,
+        totalTdsCredit: tdsCredit,
         tdsEntries: fyTdsEntries.map((e: any) => ({
           deductorName: e.deductorName,
           amount: e.amount,
@@ -245,6 +287,8 @@ export default function TaxPage() {
           certificateNumber: e.certificateNumber ?? null,
         })),
       };
+      // The PDF library is large; load it only when someone exports.
+      const { downloadTaxPDF } = await import("@/components/tax-pdf-report");
       await downloadTaxPDF(reportData);
     } catch (err) {
       console.error("PDF export failed:", err);
@@ -311,9 +355,13 @@ export default function TaxPage() {
         {/* Summary cards */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <StatCard label="Net Earned" value={fmt(totals.netInr)} sub={`${fyEntries.length} entries`} color="amber" />
-          <StatCard label="Est. Tax Liability" value={fmt(estimatedTax)} sub={`${taxSlabRate}% slab`} color="red" />
+          <StatCard label="Est. Tax Liability" value={fmt(estimatedTax)}
+            sub={estimatedTax === 0 && projectedTaxable > 0 && projectedTaxable <= REBATE_LIMIT
+              ? "nil after Sec 87A rebate (new regime)"
+              : `${taxCalc.effectiveRate.toFixed(1)}% effective · new regime`} color="red" />
           <StatCard label="TDS Credit (Platform)" value={fmt(totals.platformTdsInr)} sub="claimable" color="green" />
-          <StatCard label="GST Paid (ITC)" value={fmt(totals.gstPaidInr)} sub="input credit" color="blue" />
+          <StatCard label={isGstRegistered ? "GST Paid (ITC)" : "GST Paid to Platform"} value={fmt(totals.gstPaidInr)}
+            sub={isGstRegistered ? "input credit" : "not claimable (not GST-registered)"} color="blue" />
         </div>
 
         {/* ── Advance Tax Scheduler ─────────────────────────────────────── */}
@@ -326,8 +374,20 @@ export default function TaxPage() {
           <SectionHeader
             icon={Calculator}
             title="Advance Tax Scheduler"
-            subtitle={`Based on ${fmt(totals.netInr)} earned so far → projected ${fmt(projectedAnnualInr)}/year → ${taxSlabRate}% slab`}
+            subtitle={`Based on ${fmt(totals.netInr)} earned so far → projected ${fmt(projectedAnnualInr)}/year → taxable ${fmt(projectedTaxable)} → tax ${fmt(estimatedTax)} incl. 4% cess`}
           />
+
+          <label className="flex items-center gap-2 mb-4 text-xs text-muted-foreground cursor-pointer select-none" style={{ fontFamily: "'Manrope', sans-serif" }}>
+            <input type="checkbox" checked={use44ADA} onChange={(e) => setUse44ADA(e.target.checked)} className="h-3.5 w-3.5 accent-amber-500" />
+            Use Sec 44ADA presumptive income (50% of gross receipts is taxed)
+          </label>
+
+          {!advanceTaxNeeded && (
+            <div className="flex items-center gap-3 p-3 mb-3 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm" style={{ fontFamily: "'Manrope', sans-serif" }}>
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              No advance tax due: estimated tax after TDS ({fmt(taxAfterTds)}) is below {fmt(ADVANCE_TAX_THRESHOLD)}.
+            </div>
+          )}
 
           <div className="space-y-3">
             {installments.map((inst) => (
@@ -355,7 +415,12 @@ export default function TaxPage() {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-semibold" style={{ fontFamily: "'Manrope', sans-serif" }}>{inst.label}</span>
-                    {inst.isNext && (
+                    {inst.isPast && inst.payNow > 0 && (
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                        Due date passed
+                      </span>
+                    )}
+                    {inst.isNext && inst.payNow > 0 && (
                       <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-amber-950">
                         Due Soon
                       </span>
@@ -368,14 +433,16 @@ export default function TaxPage() {
 
                 <div className="text-right shrink-0">
                   <p className="text-base font-bold" style={{ fontFamily: "'DM Mono', monospace" }}>{fmt(inst.payNow)}</p>
-                  <p className="text-[11px] text-muted-foreground">pay this installment</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {inst.payNow === 0 ? "nothing to pay" : inst.isPast ? "due date passed, check it was paid" : "pay this installment"}
+                  </p>
                 </div>
               </div>
             ))}
           </div>
 
           <p className="text-[11px] text-muted-foreground mt-4 italic">
-            * Estimates only. Consult a CA for actual tax liability. Based on projected annual income at current pace.
+            * Estimates only, new tax regime (slabs from FY 2025-26: nil to ₹4L, 5% ₹4–8L, 10% ₹8–12L, 15% ₹12–16L, 20% ₹16–20L, 25% ₹20–24L, 30% above), Sec 87A rebate up to ₹12L taxable income, 4% cess. Consult a CA for your actual liability.
           </p>
         </motion.div>
 
@@ -478,11 +545,11 @@ export default function TaxPage() {
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1 block">TDS Amount (₹) *</label>
-                  <Input type="number" placeholder="e.g. 5000" value={tdsForm.amount} onChange={(e) => setTdsForm({ ...tdsForm, amount: e.target.value })} className="h-9 text-sm rounded-xl" required />
+                  <Input type="number" min={0} step="0.01" placeholder="e.g. 5000" value={tdsForm.amount} onChange={(e) => setTdsForm({ ...tdsForm, amount: e.target.value })} className="h-9 text-sm rounded-xl" required />
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1 block">Gross Invoice (₹) *</label>
-                  <Input type="number" placeholder="e.g. 50000" value={tdsForm.grossAmount} onChange={(e) => setTdsForm({ ...tdsForm, grossAmount: e.target.value })} className="h-9 text-sm rounded-xl" required />
+                  <Input type="number" min={0.01} step="0.01" placeholder="e.g. 50000" value={tdsForm.grossAmount} onChange={(e) => setTdsForm({ ...tdsForm, grossAmount: e.target.value })} className="h-9 text-sm rounded-xl" required />
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1 block">Quarter *</label>
@@ -500,11 +567,11 @@ export default function TaxPage() {
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1 block">Date *</label>
-                  <Input type="date" value={tdsForm.date} onChange={(e) => setTdsForm({ ...tdsForm, date: e.target.value })} className="h-9 text-sm rounded-xl" required />
+                  <Input type="date" min={`${fy.start}-04-01`} max={[`${fy.end}-03-31`, today.toISOString().slice(0, 10)].sort()[0]} value={tdsForm.date} onChange={(e) => setTdsForm({ ...tdsForm, date: e.target.value })} className="h-9 text-sm rounded-xl" required />
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1 block">PAN</label>
-                  <Input placeholder="Deductor PAN" value={tdsForm.panNumber} onChange={(e) => setTdsForm({ ...tdsForm, panNumber: e.target.value })} className="h-9 text-sm rounded-xl" />
+                  <Input placeholder="ABCDE1234F" maxLength={10} value={tdsForm.panNumber} onChange={(e) => setTdsForm({ ...tdsForm, panNumber: e.target.value })} className="h-9 text-sm rounded-xl" />
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1 block">Certificate No.</label>
@@ -550,7 +617,7 @@ export default function TaxPage() {
           <div className="mt-4 p-3 rounded-xl border border-green-200 bg-green-50 flex items-center justify-between">
             <p className="text-sm font-semibold text-green-700">Total TDS Credit ({fyLabel(fy)})</p>
             <p className="text-lg font-bold text-green-700" style={{ fontFamily: "'DM Mono', monospace" }}>
-              {fmt(totals.platformTdsInr + indianTdsTotal)}
+              {fmt(tdsCredit)}
             </p>
           </div>
           </motion.div>
@@ -583,12 +650,13 @@ export default function TaxPage() {
                   { label: "Net Earnings (USD, after deductions)", value: `$${Math.round(totals.netUsd).toLocaleString()}` },
                   { label: "Net Earnings (INR)", value: fmt(totals.netInr) },
                   { label: "Platform Service Fee (deducted)", value: fmt(fyEntries.reduce((s, e) => s + (e.deductionService ?? 0) * (e.exchangeRate ?? 0), 0)) },
-                  { label: "GST on Platform Fee (ITC available)", value: fmt(totals.gstPaidInr) },
+                  { label: isGstRegistered ? "GST on Platform Fee (ITC available)" : "GST on Platform Fee (not claimable, not GST-registered)", value: fmt(totals.gstPaidInr) },
                   { label: "Platform TDS (26AS credit)", value: fmt(totals.platformTdsInr) },
                   { label: "Indian Client TDS (Sec 194J)", value: fmt(indianTdsTotal) },
-                  { label: "Total TDS Credit", value: fmt(totals.platformTdsInr + indianTdsTotal), bold: true },
-                  { label: `Estimated Income Tax Liability (${taxSlabRate}% slab)`, value: fmt(estimatedTax), bold: true, red: true },
-                  { label: "Projected Net Tax Payable (after TDS credit)", value: fmt(Math.max(0, estimatedTax - totals.platformTdsInr - indianTdsTotal)), bold: true, red: true },
+                  { label: "Total TDS Credit", value: fmt(tdsCredit), bold: true },
+                  { label: `Projected Taxable Income${use44ADA ? " (Sec 44ADA, 50% of gross)" : ""}`, value: fmt(projectedTaxable) },
+                  { label: "Estimated Income Tax (new regime, incl. 4% cess)", value: fmt(estimatedTax), bold: true, red: true },
+                  { label: "Projected Net Tax Payable (after TDS credit)", value: fmt(taxAfterTds), bold: true, red: true },
                 ].map((row, i) => (
                   <tr key={i}>
                     <td className={cn("py-2.5 pr-4", row.bold && "font-semibold")}>{row.label}</td>

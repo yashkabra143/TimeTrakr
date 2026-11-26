@@ -11,14 +11,15 @@ import { format } from "date-fns";
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { useProjects, useDeductions, useCurrencySettings, useCreateTimeEntry, useTimeEntries } from "@/lib/hooks";
-import { formatMinutesReadable } from "@shared/time";
+import { formatMinutesReadable, parseHoursText } from "@shared/time";
 
 const formSchema = z.object({
   projectId:   z.string().min(1, "Please select a project"),
-  hours:       z.coerce.number().min(0.01, "Hours must be greater than 0").max(24, "Cannot exceed 24 hours").optional(),
+  // Text, not a number box, so "1.30" keeps its trailing zero (1 h 30 min).
+  hours:       z.string().optional(),
   amount:      z.coerce.number().min(0).optional(),
   date:        z.date({ required_error: "A date is required." }),
-  description: z.string().optional(),
+  description: z.string().max(500, "Description is too long").optional(),
 });
 
 function FieldLabel({ children }: { children: React.ReactNode }) {
@@ -44,12 +45,13 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
-    defaultValues: { hours: undefined, amount: undefined, date: new Date(), description: "" },
+    defaultValues: { hours: "", amount: undefined, date: new Date(), description: "" },
   });
 
   const watchedHours = form.watch("hours");
   const watchedAmount = form.watch("amount");
   const watchedProjectId = form.watch("projectId");
+  const parsedHours = parseHoursText(watchedHours ?? "");
 
   useEffect(() => {
     const project = projects.find(p => p.id === watchedProjectId);
@@ -60,7 +62,8 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
         setRemainingBudget(Math.max(0, project.rate - paid));
         gross = watchedAmount || 0;
       } else {
-        gross = (Number(watchedHours) || 0) * project.rate;
+        // Only estimate from valid input (no negative or over-24h amounts).
+        gross = parsedHours.ok ? (parsedHours.minutes / 60) * project.rate : 0;
       }
       const svcAmt = gross * ((deductions.serviceFee || 0) / 100);
       const tdsAmt = gross * ((deductions.tds || 0) / 100);
@@ -70,13 +73,18 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
     } else {
       setCalculated({ gross: 0, netUsd: 0, netInr: 0 });
     }
-  }, [watchedHours, watchedAmount, watchedProjectId, projects, deductions, currency, entries]);
+  }, [parsedHours.ok, parsedHours.ok ? parsedHours.minutes : 0, watchedAmount, watchedProjectId, projects, deductions, currency, entries]);
 
   async function onSubmit(values: z.infer<typeof formSchema>) {
     try {
       const project = projects.find(p => p.id === values.projectId);
       if (!project) return;
       const isFixed = project.type === "fixed";
+
+      if (isFixed && !(Number(values.amount) > 0)) {
+        form.setError("amount", { message: "Enter the milestone amount" });
+        return;
+      }
 
       if (isFixed && values.amount) {
         const paid = entries.filter(e => e.projectId === project.id).reduce((s, e) => s + (e.grossUsd || 0), 0);
@@ -89,19 +97,19 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
 
       let parsedMinutes = 0;
       if (!isFixed) {
-        const hoursVal = Number(values.hours ?? 0);
-        if (!hoursVal || hoursVal <= 0) {
-          toast({ title: "Invalid time", description: "Enter hours. E.g. 1.30 = 1hr 30min.", variant: "destructive" });
+        const parsed = parseHoursText(values.hours ?? "");
+        if (!parsed.ok) {
+          form.setError("hours", { message: parsed.error });
           return;
         }
-        parsedMinutes = Math.round(hoursVal * 60);
+        parsedMinutes = parsed.minutes;
       }
 
       await createEntry.mutateAsync({
         projectId: values.projectId,
         minutes: isFixed ? 0 : parsedMinutes,
-        inputFormat: "fractional",
-        rawInput: values.hours,
+        inputFormat: "hm",
+        rawInput: isFixed ? undefined : (values.hours ?? "").trim(),
         manualGrossAmount: isFixed ? values.amount : undefined,
         date: values.date,
         description: values.description,
@@ -112,10 +120,10 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
         description: isFixed ? `$${values.amount} for ${project.name}` : `${formatMinutesReadable(parsedMinutes)} for ${project.name}`,
       });
 
-      form.reset({ projectId: values.projectId, hours: undefined, amount: undefined, date: new Date(), description: "" });
+      form.reset({ projectId: values.projectId, hours: "", amount: undefined, date: new Date(), description: "" });
       onSuccess?.();
-    } catch {
-      toast({ title: "Error", description: "Failed to add entry.", variant: "destructive" });
+    } catch (err) {
+      toast({ title: "Could not add entry", description: err instanceof Error ? err.message : "Please try again.", variant: "destructive" });
     }
   }
 
@@ -139,7 +147,16 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit)} className={cn("space-y-5", className)}>
+      <form
+        onSubmit={form.handleSubmit(onSubmit, () => {
+          // Project missing: also flag empty/invalid hours so both errors show at once.
+          const project = projects.find(p => p.id === form.getValues("projectId"));
+          if (project?.type !== "fixed") {
+            const parsed = parseHoursText(form.getValues("hours") ?? "");
+            if (!parsed.ok) form.setError("hours", { message: parsed.error });
+          }
+        })}
+        className={cn("space-y-5", className)}>
         <div className="flex flex-col-reverse lg:grid lg:grid-cols-2 gap-5">
 
           {/* Left — fields */}
@@ -218,12 +235,16 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
                   <FormControl>
                     <div className="relative">
                       <Calculator className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                      <Input data-testid="input-hours" type="number" step="0.01" placeholder="1.50"
-                        className="pl-9 h-10 rounded-xl" inputMode="decimal" {...field} />
+                      <Input data-testid="input-hours" type="text" placeholder="1.30" autoComplete="off"
+                        className="pl-9 h-10 rounded-xl" inputMode="decimal" maxLength={5}
+                        {...field} value={field.value ?? ""}
+                        onChange={e => { field.onChange(e.target.value); form.clearErrors("hours"); }} />
                     </div>
                   </FormControl>
                   <p className="text-xs text-muted-foreground mt-1" style={{ fontFamily: "'Manrope', sans-serif" }}>
-                    1.30 = 1 hr 30 min · 2.45 = 2 hr 45 min · 0.30 = 30 min
+                    {parsedHours.ok
+                      ? <>Will save <strong>{formatMinutesReadable(parsedHours.minutes)}</strong> ({parsedHours.minutes} min)</>
+                      : "Hours.minutes: 1.30 = 1 hr 30 min · 2.45 = 2 hr 45 min · 0.10 = 10 min (1:30 works too)"}
                   </p>
                   <FormMessage />
                 </FormItem>
@@ -274,7 +295,7 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
               <p className="text-xs text-muted-foreground" style={{ fontFamily: "'Manrope', sans-serif" }}>Gross Amount</p>
               <p className="text-3xl font-bold tabular-nums" data-testid="text-gross"
                 style={{ fontFamily: "'Syne', sans-serif" }}>
-                ${calculated.gross.toFixed(2)}
+                ${calculated.gross.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </p>
             </div>
 
@@ -282,7 +303,7 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
               <p className="text-xs text-muted-foreground" style={{ fontFamily: "'Manrope', sans-serif" }}>Net USD (after deductions)</p>
               <p className="text-3xl font-bold tabular-nums text-primary" data-testid="text-net-usd"
                 style={{ fontFamily: "'Syne', sans-serif" }}>
-                ${calculated.netUsd.toFixed(2)}
+                ${calculated.netUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </p>
             </div>
 
@@ -292,7 +313,7 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
               </p>
               <p className="text-3xl font-bold tabular-nums" data-testid="text-net-inr"
                 style={{ fontFamily: "'Syne', sans-serif", color: "hsl(155,60%,38%)" }}>
-                ₹{calculated.netInr.toFixed(0)}
+                ₹{calculated.netInr.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
               </p>
             </div>
           </div>

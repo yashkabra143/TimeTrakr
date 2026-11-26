@@ -1,4 +1,4 @@
-export const APP_NAME = "TimeFlow";
+export const APP_NAME = "TimeTrakr";
 export const CURRENCY_SYMBOL_USD = "$";
 export const CURRENCY_SYMBOL_INR = "₹";
 

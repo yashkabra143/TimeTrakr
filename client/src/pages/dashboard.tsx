@@ -38,6 +38,8 @@ import {
   endOfWeek,
   startOfMonth,
   startOfYear,
+  startOfDay,
+  endOfDay,
   isWithinInterval,
   subDays,
   subWeeks,
@@ -45,7 +47,17 @@ import {
 } from "date-fns";
 import { EntryForm } from "@/components/entry-form";
 import { formatMinutesReadable, minutesToHoursDecimal } from "@shared/time";
-import { useTimeEntries, useProjects, useCurrencySettings } from "@/lib/hooks";
+import { useTimeEntries, useProjects, useCurrencySettings, useDeleteTimeEntry } from "@/lib/hooks";
+import { EditEntryDialog } from "@/components/edit-entry-dialog";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { useToast } from "@/hooks/use-toast";
+
+const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const inr = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+const cents = (n: number) => Math.round(n * 100) / 100;
 import { AnimatedEmptyState } from "@/components/animated-empty-state";
 import { cn } from "@/lib/utils";
 import { CalendarIcon, X } from "lucide-react";
@@ -130,6 +142,8 @@ export default function Dashboard() {
   const [customTo, setCustomTo] = React.useState("");
   const [editingEntryId, setEditingEntryId] = React.useState<string | null>(null);
   const [deletingEntryId, setDeletingEntryId] = React.useState<string | null>(null);
+  const deleteEntry = useDeleteTimeEntry();
+  const { toast } = useToast();
 
   const today = new Date();
   const weekStart = startOfWeek(today, { weekStartsOn: 1 });
@@ -147,20 +161,23 @@ export default function Dashboard() {
       case "last90":    return { start: subDays(today, 90),     end: today };
       case "year":      return { start: startOfYear(today),     end: today };
       case "all":       return { start: new Date(0),            end: today };
+      // Blank start = from the first entry; blank end = today. End includes the whole day.
       case "custom":    return {
-        start: customFrom ? parseISO(customFrom) : subDays(today, 30),
-        end:   customTo   ? parseISO(customTo)   : today,
+        start: customFrom ? startOfDay(parseISO(customFrom)) : new Date(0),
+        end:   customTo   ? endOfDay(parseISO(customTo))     : endOfDay(today),
       };
       default:          return { start: weekStart, end: weekEnd };
     }
   }, [dateRange, today, customFrom, customTo]);
 
+  const customRangeInvalid = dateRange === "custom" && !!customFrom && !!customTo && customFrom > customTo;
+
   const filteredEntries = React.useMemo(() =>
-    entries.filter(e => {
+    customRangeInvalid ? [] : entries.filter(e => {
       if (!e.date) return false;
       return isWithinInterval(new Date(e.date), currentInterval);
     }),
-    [entries, currentInterval]
+    [entries, currentInterval, customRangeInvalid]
   );
 
   const summary = React.useMemo(() =>
@@ -169,20 +186,28 @@ export default function Dashboard() {
         minutes:    acc.minutes    + (curr.minutes       || 0),
         grossUsd:   acc.grossUsd   + (curr.grossUsd      || 0),
         netUsd:     acc.netUsd     + (curr.netUsd        || 0),
+        netInr:     acc.netInr     + (curr.netInr        || 0),
         deductions: acc.deductions + (curr.deductionTotal || 0),
       }),
-      { minutes: 0, grossUsd: 0, netUsd: 0, deductions: 0 }
+      { minutes: 0, grossUsd: 0, netUsd: 0, netInr: 0, deductions: 0 }
     ),
     [filteredEntries]
   );
-  // INR at the current Upwork rate, so the figure matches the rate shown beside it.
-  // (Each entry still stores the rate from when it was logged, used by History/Tax.)
+  // INR at each entry's saved rate (what it was actually worth when earned), the
+  // same figure Weekly and Tax use. Today's-rate value is shown underneath.
   const rate = Number(currency?.usdToInr) || 0;
-  const netInr = summary.netUsd * rate;
+  const netInr = summary.netInr;
+  const netInrToday = summary.netUsd * rate;
+  // Show net as the difference of the rounded figures so the cards add up.
+  const grossShown = cents(summary.grossUsd);
+  const deductionsShown = cents(summary.deductions);
+  const netShown = Math.max(0, cents(grossShown - deductionsShown));
 
   const lineChartData = React.useMemo(() => {
     let start = currentInterval.start;
-    const end = currentInterval.end;
+    // Days after today have no hours yet; leave them out so MIN/AVG aren't dragged down.
+    const end = currentInterval.end > endOfDay(today) ? endOfDay(today) : currentInterval.end;
+    if (customRangeInvalid || start > end) return [];
     const daysDiff = Math.ceil((end.getTime() - start.getTime()) / (1000 * 3600 * 24));
     if (daysDiff > 31) start = subDays(end, 30);
 
@@ -202,7 +227,7 @@ export default function Dashboard() {
         hours: minutesToHoursDecimal(dayEntries.reduce((a, e) => a + (e.minutes || 0), 0)),
       };
     });
-  }, [filteredEntries, currentInterval]);
+  }, [filteredEntries, currentInterval, customRangeInvalid]);
 
   const chartStats = React.useMemo(() => {
     if (!lineChartData.length) return { min: "0.0", max: "0.0", avg: "0.0" };
@@ -317,7 +342,9 @@ export default function Dashboard() {
               <CalendarIcon className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
               <input
                 type="date"
+                aria-label="Start date"
                 value={customFrom}
+                max={customTo || undefined}
                 onChange={e => setCustomFrom(e.target.value)}
                 className="text-xs border-none outline-none bg-transparent text-foreground"
                 style={{ fontFamily: "'DM Mono', monospace" }}
@@ -325,12 +352,23 @@ export default function Dashboard() {
               <span className="text-muted-foreground text-xs">→</span>
               <input
                 type="date"
+                aria-label="End date"
                 value={customTo}
+                min={customFrom || undefined}
                 onChange={e => setCustomTo(e.target.value)}
                 className="text-xs border-none outline-none bg-transparent text-foreground"
                 style={{ fontFamily: "'DM Mono', monospace" }}
               />
             </div>
+            {customRangeInvalid ? (
+              <p className="text-xs text-destructive" role="alert" style={{ fontFamily: "'Manrope', sans-serif" }}>
+                End date is before the start date.
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground" style={{ fontFamily: "'Manrope', sans-serif" }}>
+                {customFrom ? format(parseISO(customFrom), "d MMM yyyy") : "First entry"} → {customTo ? format(parseISO(customTo), "d MMM yyyy") : "Today"}
+              </p>
+            )}
             {(customFrom || customTo) && (
               <button
                 onClick={() => { setCustomFrom(""); setCustomTo(""); }}
@@ -355,7 +393,7 @@ export default function Dashboard() {
         />
         <StatCard
           title="Gross Earnings"
-          value={`$${summary.grossUsd.toFixed(2)}`}
+          value={usd(grossShown)}
           sub="Before deductions"
           icon={DollarSign}
           accent="bg-amber-100"
@@ -364,7 +402,7 @@ export default function Dashboard() {
         />
         <StatCard
           title="Net (USD)"
-          value={`$${summary.netUsd.toFixed(2)}`}
+          value={usd(netShown)}
           sub="After deductions"
           icon={TrendingUp}
           accent="bg-emerald-100"
@@ -373,8 +411,8 @@ export default function Dashboard() {
         />
         <StatCard
           title="Net (INR)"
-          value={`₹${netInr.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`}
-          sub={`@ ₹${currency?.usdToInr || 0}/$`}
+          value={inr(netInr)}
+          sub={`At each entry's rate · ${inr(netInrToday)} at today's ₹${rate}/$`}
           icon={Wallet}
           accent="bg-emerald-100"
           iconColor="text-emerald-600"
@@ -382,7 +420,7 @@ export default function Dashboard() {
         />
         <StatCard
           title="Deductions"
-          value={`$${summary.deductions.toFixed(2)}`}
+          value={usd(deductionsShown)}
           sub="Fees & Taxes"
           icon={PieChartIcon}
           accent="bg-orange-100"
@@ -506,14 +544,14 @@ export default function Dashboard() {
                     data={projectPieData}
                     cx="50%" cy="45%"
                     innerRadius={58} outerRadius={88}
-                    paddingAngle={4}
+                    paddingAngle={projectPieData.length > 1 ? 4 : 0}
                     dataKey="value"
                     animationBegin={0}
                     animationDuration={700}
                     animationEasing="ease-out"
                   >
                     {projectPieData.map((entry, i) => (
-                      <Cell key={i} fill={entry.color} stroke="white" strokeWidth={2} />
+                      <Cell key={i} fill={entry.color} stroke={projectPieData.length > 1 ? "white" : "none"} strokeWidth={projectPieData.length > 1 ? 2 : 0} />
                     ))}
                   </Pie>
                   <Tooltip
@@ -588,17 +626,17 @@ export default function Dashboard() {
                       {formatMinutesReadable(entry.minutes)}
                     </p>
                     <p className="text-xs text-muted-foreground tabular-nums mt-0.5" style={{ fontFamily: "'DM Mono', monospace" }}>
-                      ${(entry.grossUsd || 0).toFixed(2)} · ₹{((entry.netUsd || 0) * rate).toFixed(0)}
+                      {usd(entry.grossUsd || 0)} · {inr(entry.netInr || 0)}
                     </p>
                   </div>
 
                   {/* Actions */}
-                  <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150 shrink-0">
+                  <div className="flex gap-1 transition-opacity duration-150 shrink-0 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-within:opacity-100">
                     <button
                       onClick={() => setEditingEntryId(entry.id)}
                       className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-primary/10 text-muted-foreground hover:text-primary transition-colors"
                       title="Edit entry"
-                      aria-label="Edit entry"
+                      aria-label={`Edit ${project?.name ?? "entry"} on ${format(new Date(entry.date), "d MMM")}`}
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
@@ -606,7 +644,7 @@ export default function Dashboard() {
                       onClick={() => setDeletingEntryId(entry.id)}
                       className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors"
                       title="Delete entry"
-                      aria-label="Delete entry"
+                      aria-label={`Delete ${project?.name ?? "entry"} on ${format(new Date(entry.date), "d MMM")}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -624,6 +662,47 @@ export default function Dashboard() {
           )}
         </div>
       </motion.div>
+
+      <EditEntryDialog
+        entry={entries.find(e => e.id === editingEntryId) ?? null}
+        projects={projects}
+        open={!!editingEntryId}
+        onOpenChange={(o) => { if (!o) setEditingEntryId(null); }}
+      />
+
+      <AlertDialog open={!!deletingEntryId} onOpenChange={(o) => { if (!o) setDeletingEntryId(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this entry?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {(() => {
+                const e = entries.find(x => x.id === deletingEntryId);
+                const p = projects.find(x => x.id === e?.projectId);
+                return e ? `${p?.name ?? "Entry"} · ${format(new Date(e.date), "PPP")} · ${formatMinutesReadable(e.minutes)}. This can't be undone.` : "";
+              })()}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={async () => {
+                if (!deletingEntryId) return;
+                try {
+                  await deleteEntry.mutateAsync(deletingEntryId);
+                  toast({ title: "Entry deleted" });
+                } catch (err) {
+                  toast({ title: "Could not delete entry", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+                } finally {
+                  setDeletingEntryId(null);
+                }
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

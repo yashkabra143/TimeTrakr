@@ -139,6 +139,17 @@ export function useCreateTimeEntry() {
   });
 }
 
+export function useUpdateTimeEntry() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: { id: string } & Parameters<typeof api.updateTimeEntry>[1]) => api.updateTimeEntry(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["entries"] });
+      queryClient.invalidateQueries({ queryKey: ["balance"] });
+    },
+  });
+}
+
 export function useDeleteTimeEntry() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -181,6 +192,7 @@ export function useCreateWithdrawal() {
     mutationFn: (withdrawal: InsertWithdrawal) => api.createWithdrawal(withdrawal),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["withdrawals"] });
+      queryClient.invalidateQueries({ queryKey: ["balance"] });
     },
   });
 }

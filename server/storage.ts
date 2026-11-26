@@ -33,7 +33,7 @@ export interface IStorage {
   getProject(id: string, userId: string): Promise<Project | undefined>;
   createProject(project: InsertProject, userId: string): Promise<Project>;
   updateProject(id: string, project: Partial<InsertProject>, userId: string): Promise<Project | undefined>;
-  deleteProject(id: string, userId: string): Promise<void>;
+  deleteProject(id: string, userId: string): Promise<boolean>;
 
   // Deductions (auto-created per user with defaults)
   getDeductions(userId: string): Promise<Deduction>;
@@ -58,12 +58,13 @@ export interface IStorage {
     netInr: number;
     exchangeRate: number;
   }): Promise<TimeEntry>;
-  deleteTimeEntry(id: string, userId: string): Promise<void>;
+  updateTimeEntry(id: string, userId: string, values: Partial<typeof timeEntries.$inferInsert>): Promise<TimeEntry | undefined>;
+  deleteTimeEntry(id: string, userId: string): Promise<boolean>;
 
   // TDS Entries (Indian client TDS certificates)
   getTdsEntries(userId: string): Promise<TdsEntry[]>;
   createTdsEntry(entry: InsertTdsEntry, userId: string): Promise<TdsEntry>;
-  deleteTdsEntry(id: string, userId: string): Promise<void>;
+  deleteTdsEntry(id: string, userId: string): Promise<boolean>;
 
   // Users
   getUser(username: string): Promise<User | undefined>;
@@ -85,7 +86,7 @@ export interface IStorage {
   getWithdrawal(id: string, userId: string): Promise<Withdrawal | undefined>;
   createWithdrawal(withdrawal: InsertWithdrawal, userId: string): Promise<Withdrawal>;
   updateWithdrawalStatus(id: string, status: string, userId: string): Promise<Withdrawal | undefined>;
-  deleteWithdrawal(id: string, userId: string): Promise<void>;
+  deleteWithdrawal(id: string, userId: string): Promise<boolean>;
 
   // Subscriptions / Webhook events
   updateUserPlan(userId: string, planType: string, planExpiresAt: Date | null, razorpaySubId: string | null): Promise<User | undefined>;
@@ -131,8 +132,9 @@ export class DatabaseStorage implements IStorage {
     return project ?? undefined;
   }
 
-  async deleteProject(id: string, userId: string): Promise<void> {
-    await db.delete(projects).where(and(eq(projects.id, id), eq(projects.userId, userId)));
+  async deleteProject(id: string, userId: string): Promise<boolean> {
+    const deleted = await db.delete(projects).where(and(eq(projects.id, id), eq(projects.userId, userId))).returning({ id: projects.id });
+    return deleted.length > 0;
   }
 
   // ── Deductions (auto-create defaults per user) ────────────────────────────
@@ -270,8 +272,17 @@ export class DatabaseStorage implements IStorage {
     return newEntry;
   }
 
-  async deleteTimeEntry(id: string, userId: string): Promise<void> {
-    await db.delete(timeEntries).where(and(eq(timeEntries.id, id), eq(timeEntries.userId, userId)));
+  async updateTimeEntry(id: string, userId: string, values: Partial<typeof timeEntries.$inferInsert>): Promise<TimeEntry | undefined> {
+    const { id: _id, userId: _u, createdAt: _c, ...safe } = values;
+    const [updated] = await db.update(timeEntries).set(safe)
+      .where(and(eq(timeEntries.id, id), eq(timeEntries.userId, userId)))
+      .returning();
+    return updated ?? undefined;
+  }
+
+  async deleteTimeEntry(id: string, userId: string): Promise<boolean> {
+    const deleted = await db.delete(timeEntries).where(and(eq(timeEntries.id, id), eq(timeEntries.userId, userId))).returning({ id: timeEntries.id });
+    return deleted.length > 0;
   }
 
   // ── Users ─────────────────────────────────────────────────────────────────
@@ -427,8 +438,9 @@ export class DatabaseStorage implements IStorage {
     return updated ?? undefined;
   }
 
-  async deleteWithdrawal(id: string, userId: string): Promise<void> {
-    await db.delete(withdrawals).where(and(eq(withdrawals.id, id), eq(withdrawals.userId, userId)));
+  async deleteWithdrawal(id: string, userId: string): Promise<boolean> {
+    const deleted = await db.delete(withdrawals).where(and(eq(withdrawals.id, id), eq(withdrawals.userId, userId))).returning({ id: withdrawals.id });
+    return deleted.length > 0;
   }
 
   // ── TDS Entries ───────────────────────────────────────────────────────────
@@ -441,8 +453,9 @@ export class DatabaseStorage implements IStorage {
     return created;
   }
 
-  async deleteTdsEntry(id: string, userId: string): Promise<void> {
-    await db.delete(tdsEntries).where(and(eq(tdsEntries.id, id), eq(tdsEntries.userId, userId)));
+  async deleteTdsEntry(id: string, userId: string): Promise<boolean> {
+    const deleted = await db.delete(tdsEntries).where(and(eq(tdsEntries.id, id), eq(tdsEntries.userId, userId))).returning({ id: tdsEntries.id });
+    return deleted.length > 0;
   }
 
   // ── Subscriptions / Webhook events ───────────────────────────────────────

@@ -34,8 +34,8 @@ export default function Register() {
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
 
-    if (password.length < 6) {
-      toast({ title: "Password too short", description: "Password must be at least 6 characters.", variant: "destructive" });
+    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      toast({ title: "Password too weak", description: "Use at least 8 characters with a letter and a number.", variant: "destructive" });
       return;
     }
 
@@ -278,9 +278,9 @@ export default function Register() {
               </label>
               <motion.div className="relative" animate={focused === "password" ? { scale: 1.01 } : { scale: 1 }} transition={{ duration: 0.15 }}>
                 <Lock className={cn("absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 transition-colors", focused === "password" ? "text-amber-500" : "text-gray-400")} />
-                <Input type="password" placeholder="Min. 6 characters" value={password} onChange={e => setPassword(e.target.value)}
+                <Input type="password" placeholder="8+ characters, a letter and a number" value={password} onChange={e => setPassword(e.target.value)}
                   onFocus={() => setFocused("password")} onBlur={() => setFocused(null)}
-                  disabled={isLoading} required minLength={6}
+                  disabled={isLoading} required minLength={8}
                   className="pl-10 h-11 rounded-xl border text-sm transition-all duration-200"
                   style={inputStyle("password")} />
               </motion.div>

@@ -114,7 +114,7 @@ export async function runUpworkSync(userId: string, input: UpworkSyncInput) {
     projectIdByContract.set(p.contractId, created.id);
   }
 
-  const needsRate = plan.entryInserts.length > 0;
+  const needsRate = plan.entryInserts.length > 0 || plan.withdrawalInserts.length > 0;
   const exchangeRate = needsRate ? Number((await refreshUserCurrency(userId)).usdToInr) || 0 : 0;
 
   for (const e of plan.entryInserts) {
@@ -148,7 +148,11 @@ export async function runUpworkSync(userId: string, input: UpworkSyncInput) {
     await db.insert(withdrawals).values({
       userId, netEarnings: Math.round((w.amount + w.fee) * 100) / 100, transactionFee: w.fee,
       withdrawalAmount: w.amount, withdrawalDate: istMidnight(w.date), paymentStatus: w.paymentStatus,
-      notes: `Upwork txn ${w.recordId}`, externalId: w.externalId,
+      // Save the rate and INR on the day it lands, so History shows the real rupee amount later.
+      notes: exchangeRate > 0
+        ? `Upwork rate ${exchangeRate.toFixed(4)} · ₹${(w.amount * exchangeRate).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Upwork txn ${w.recordId}`
+        : `Upwork txn ${w.recordId}`,
+      externalId: w.externalId,
     }).onConflictDoNothing();
   }
 

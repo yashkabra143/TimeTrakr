@@ -34,7 +34,7 @@ export default function NotFound() {
             <Clock className="w-3.5 h-3.5" style={{ color: "hsl(228,25%,9%)" }} />
           </div>
           <span className="text-base font-bold" style={{ fontFamily: "'Syne', sans-serif", color: "hsl(228,25%,12%)" }}>
-            TimeFlow
+            TimeTrakr
           </span>
         </motion.div>
 
@@ -68,7 +68,7 @@ export default function NotFound() {
           <h1 className="text-2xl font-bold" style={{ fontFamily: "'Syne', sans-serif", color: "hsl(228,25%,10%)" }}>
             Page not found
           </h1>
-          <p className="text-sm text-muted-foreground" style={{ fontFamily: "'Manrope', sans-serif" }}>
+          <p className="text-sm" style={{ fontFamily: "'Manrope', sans-serif", color: "hsl(228,15%,30%)" }}>
             The page you're looking for doesn't exist or has been moved.
           </p>
         </motion.div>

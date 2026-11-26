@@ -96,6 +96,28 @@ const shouldInferLegacy = (value: number | string) => {
   return true;
 };
 
+/**
+ * Parses what a person types in the hours box. One format: hours.minutes
+ * ("1.30" = 1 h 30 min, "0.10" = 10 min, "2.5" = 2 h 50 min) or "1:30".
+ * Minutes must be 0–59 and the total 1 min to 24 h.
+ */
+export function parseHoursText(raw: string):
+  | { ok: true; minutes: number }
+  | { ok: false; error: string } {
+  const text = raw.trim();
+  if (!text) return { ok: false, error: "Enter the hours worked, e.g. 1.30 for 1 hr 30 min" };
+  const m = text.match(/^(\d{1,2})(?:[.:](\d{1,2}))?$/);
+  if (!m) return { ok: false, error: "Use hours.minutes, e.g. 1.30 for 1 hr 30 min" };
+  const hours = Number(m[1]);
+  // "2.5" means 2 h 50 min, the same as the H.MM parser used for saved entries.
+  const mins = m[2] === undefined ? 0 : Number(m[2].padEnd(2, "0"));
+  if (mins >= 60) return { ok: false, error: "Minutes must be 0–59 (e.g. 1.45, not 1.75)" };
+  const minutes = hours * 60 + mins;
+  if (minutes <= 0) return { ok: false, error: "Hours must be greater than 0" };
+  if (minutes > 24 * 60) return { ok: false, error: "Cannot log more than 24 hours in one entry" };
+  return { ok: true, minutes };
+}
+
 export const parseTimeInput = (
   value: number | string,
   opts?: { format?: TimeFormat; allowLegacyInference?: boolean }

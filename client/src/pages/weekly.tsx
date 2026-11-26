@@ -12,6 +12,8 @@ const fade = (i = 0) => ({
   animate: { opacity: 1, y: 0, transition: { duration: 0.4, delay: i * 0.06, ease: EASE_OUT_EXPO } },
 });
 
+const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 export default function Weekly() {
   const { data: entries = [] } = useTimeEntries();
   const { data: projects = [] } = useProjects();
@@ -189,13 +191,13 @@ export default function Weekly() {
                     <div className="flex justify-between items-baseline">
                       <span className="text-xs text-muted-foreground" style={{ fontFamily: "'Manrope', sans-serif" }}>Gross USD</span>
                       <span className="text-sm font-semibold tabular-nums" style={{ fontFamily: "'DM Mono', monospace" }}>
-                        ${totals.gross.toFixed(2)}
+                        {usd(totals.gross)}
                       </span>
                     </div>
                     <div className="flex justify-between items-baseline">
                       <span className="text-xs text-muted-foreground" style={{ fontFamily: "'Manrope', sans-serif" }}>Net USD</span>
                       <span className="text-sm font-semibold tabular-nums text-primary" style={{ fontFamily: "'DM Mono', monospace" }}>
-                        ${totals.netUsd.toFixed(2)}
+                        {usd(totals.netUsd)}
                       </span>
                     </div>
                     <div className="flex justify-between items-baseline pt-2 border-t border-border/40">
@@ -233,14 +235,14 @@ export default function Weekly() {
                             {format(day, "EEE")}
                           </span>
                           <span className="flex-1 text-center text-muted-foreground" style={{ fontFamily: "'DM Mono', monospace" }}>
-                            {hasData ? `$${data.gross.toFixed(0)}` : "—"}
+                            {hasData ? usd(data.gross) : "—"}
                           </span>
                           <span
                             className={cn("text-right font-semibold", hasData ? "text-foreground" : "text-muted-foreground/40")}
                             style={{ fontFamily: "'DM Mono', monospace" }}
                           >
                             {hasData
-                              ? (project.type === "fixed" ? `$${data.gross.toFixed(0)}` : formatMinutesReadable(data.minutes))
+                              ? (project.type === "fixed" ? usd(data.gross) : formatMinutesReadable(data.minutes))
                               : "—"}
                           </span>
                         </div>

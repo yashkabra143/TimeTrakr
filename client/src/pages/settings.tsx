@@ -22,9 +22,20 @@ const PROJECT_COLORS = [
   "#06b6d4", "#f97316", "#14b8a6", "#6366f1", "#a855f7",
 ];
 
+const COLOR_NAMES: Record<string, string> = {
+  "#3b82f6": "Blue", "#8b5cf6": "Violet", "#ec4899": "Pink", "#f59e0b": "Amber", "#10b981": "Emerald",
+  "#06b6d4": "Cyan", "#f97316": "Orange", "#14b8a6": "Teal", "#6366f1": "Indigo", "#a855f7": "Purple",
+};
+
+/** First palette colour no project uses yet, so new projects stand out. */
+function nextFreeColor(used: string[]): string {
+  const taken = new Set(used.map((c) => c.toLowerCase()));
+  return PROJECT_COLORS.find((c) => !taken.has(c)) ?? PROJECT_COLORS[used.length % PROJECT_COLORS.length];
+}
+
 const newProjectSchema = z.object({
-  name: z.string().min(1, "Project name is required"),
-  rate: z.coerce.number().min(0, "Rate must be 0 or greater"),
+  name: z.string().trim().min(1, "Project name is required").max(100, "Project name is too long"),
+  rate: z.coerce.number().positive("Rate must be greater than 0"),
   color: z.string(),
   type: z.enum(["hourly", "fixed"]).default("hourly"),
 });
@@ -33,7 +44,7 @@ const projectSchema = z.object({
   projects: z.array(z.object({
     id: z.string(),
     name: z.string().min(1, "Name is required"),
-    rate: z.coerce.number().min(0),
+    rate: z.coerce.number().positive("Rate must be greater than 0"),
     color: z.string(),
     type: z.enum(["hourly", "fixed"]).default("hourly"),
     createdAt: z.any().optional(),
@@ -91,7 +102,7 @@ function TaxRemindersCard() {
   const isPro = useIsPro();
 
   useEffect(() => {
-    if (me?.user) setEnabled(me.user.reminderEnabled ?? false);
+    if (me) setEnabled(me.reminderEnabled ?? false);
   }, [me]);
 
   async function handleSave() {
@@ -106,13 +117,13 @@ function TaxRemindersCard() {
   async function handleTest() {
     try {
       await sendTest.mutateAsync();
-      toast({ title: "Test email sent!", description: `Check ${me?.user?.email}` });
+      toast({ title: "Test email sent!", description: `Check ${me?.email}` });
     } catch (e: any) {
       toast({ title: "Test failed", description: e.message, variant: "destructive" });
     }
   }
 
-  const hasEmail = !!me?.user?.email;
+  const hasEmail = !!me?.email;
 
   return (
     <>
@@ -127,7 +138,7 @@ function TaxRemindersCard() {
           <div className="flex-1 min-w-0">
             <p className="text-xs font-semibold" style={{ fontFamily: "'Manrope', sans-serif" }}>Reminder email</p>
             <p className="text-xs text-muted-foreground truncate" style={{ fontFamily: "'DM Mono', monospace" }}>
-              {hasEmail ? me.user.email : "No email on account — add one in Profile first"}
+              {hasEmail ? me.email : "No email on account — add one in Profile first"}
             </p>
           </div>
         </div>
@@ -196,6 +207,7 @@ export default function Settings() {
   const { data: deductions } = useDeductions();
   const { data: currency } = useCurrencySettings();
   const { data: entries = [] } = useTimeEntries();
+  const entriesCount = (projectId: string | null) => entries.filter(e => e.projectId === projectId).length;
 
   const updateProject = useUpdateProject();
   const createProject = useCreateProject();
@@ -233,11 +245,11 @@ export default function Settings() {
   async function onNewProjectSubmit(data: z.infer<typeof newProjectSchema>) {
     try {
       await createProject.mutateAsync(data);
-      newProjectForm.reset({ name: "", rate: 0, color: PROJECT_COLORS[Math.floor(Math.random() * PROJECT_COLORS.length)], type: "hourly" as "hourly" | "fixed" });
+      newProjectForm.reset({ name: "", rate: 0, color: nextFreeColor([...projects.map(p => p.color), data.color]), type: "hourly" as "hourly" | "fixed" });
       setIsAddProjectOpen(false);
       toast({ title: "Project Created", description: `${data.name} has been added.` });
-    } catch {
-      toast({ title: "Error", description: "Failed to create project.", variant: "destructive" });
+    } catch (e) {
+      toast({ title: "Could not create project", description: e instanceof Error ? e.message : undefined, variant: "destructive" });
     }
   }
 
@@ -247,7 +259,7 @@ export default function Settings() {
       await deleteProject.mutateAsync(deleteProjectId);
       setDeleteProjectId(null);
       toast({ title: "Project Deleted", description: "Project and entries removed." });
-    } catch {
+    } catch (e) {
       toast({ title: "Error", description: "Failed to delete project.", variant: "destructive" });
     }
   }
@@ -406,11 +418,13 @@ export default function Settings() {
                                   <div className="flex gap-1">
                                     <button type="button"
                                       onClick={() => setEditingProject({ id: p.id, name: p.name, rate: p.rate, color: p.color, type: p.type as "hourly" | "fixed" })}
+                                      aria-label={`Edit ${p.name}`} title={`Edit ${p.name}`}
                                       className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors">
                                       <Pencil className="w-3.5 h-3.5" />
                                     </button>
                                     <button type="button"
                                       onClick={() => setDeleteProjectId(p.id)}
+                                      aria-label={`Delete ${p.name}`} title={`Delete ${p.name}`}
                                       data-testid={`button-delete-project-${globalIndex}`}
                                       className="w-7 h-7 rounded-lg flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -427,7 +441,10 @@ export default function Settings() {
                 )}
 
                 <div className="flex items-center justify-between pt-4 border-t border-border/40">
-                  <Dialog open={isAddProjectOpen} onOpenChange={setIsAddProjectOpen}>
+                  <Dialog open={isAddProjectOpen} onOpenChange={(o) => {
+                    if (o) newProjectForm.reset({ name: "", rate: 0, color: nextFreeColor(projects.map(p => p.color)), type: "hourly" });
+                    setIsAddProjectOpen(o);
+                  }}>
                     <DialogTrigger asChild>
                       <motion.button
                         type="button"
@@ -444,7 +461,9 @@ export default function Settings() {
                         <DialogDescription>Create a new project with a custom rate and color.</DialogDescription>
                       </DialogHeader>
                       <Form {...newProjectForm}>
-                        <form onSubmit={newProjectForm.handleSubmit(onNewProjectSubmit)} className="space-y-4">
+                        <form
+                          onSubmit={(e) => { e.stopPropagation(); return newProjectForm.handleSubmit(onNewProjectSubmit)(e); }}
+                          className="space-y-4">
                           <FormField control={newProjectForm.control} name="name" render={({ field }) => (
                             <FormItem>
                               <FormLabel>Project Name</FormLabel>
@@ -474,7 +493,7 @@ export default function Settings() {
                               <FormControl>
                                 <div className="relative">
                                   <span className="absolute left-3 top-2.5 text-muted-foreground text-sm">$</span>
-                                  <Input type="number" step="0.01" className="pl-7" placeholder="25.00" {...field} />
+                                  <Input type="number" step="0.01" min={0.01} className="pl-7" placeholder="25.00" {...field} />
                                 </div>
                               </FormControl>
                               <FormMessage />
@@ -487,6 +506,7 @@ export default function Settings() {
                                 <div className="flex gap-2 flex-wrap">
                                   {PROJECT_COLORS.map(c => (
                                     <button key={c} type="button" onClick={() => field.onChange(c)}
+                                      aria-label={`${COLOR_NAMES[c] ?? c} colour`} aria-pressed={field.value === c}
                                       className="w-7 h-7 rounded-full border-2 transition-all"
                                       style={{ backgroundColor: c, borderColor: field.value === c ? "hsl(228,25%,12%)" : "transparent", transform: field.value === c ? "scale(1.2)" : "scale(1)" }} />
                                   ))}
@@ -587,28 +607,12 @@ export default function Settings() {
                     </FormItem>
                   )} />
 
-                  <FormField control={deductionForm.control} name="taxSlabRate" render={({ field }) => (
-                    <FormItem>
-                      <FormLabel className="text-xs font-semibold" style={{ fontFamily: "'Manrope', sans-serif" }}>Income Tax Slab Rate (%)</FormLabel>
-                      <FormControl>
-                        <Select onValueChange={(v) => field.onChange(Number(v))} value={String(field.value)}>
-                          <SelectTrigger className="h-10 rounded-xl text-sm">
-                            <SelectValue placeholder="Select slab" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="0">0% — No tax</SelectItem>
-                            <SelectItem value="5">5% — Up to ₹5L</SelectItem>
-                            <SelectItem value="10">10% — New regime</SelectItem>
-                            <SelectItem value="15">15% — New regime</SelectItem>
-                            <SelectItem value="20">20% — Old regime ₹5–10L</SelectItem>
-                            <SelectItem value="30">30% — Above ₹10L</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </FormControl>
-                      <FormDescription className="text-xs">Used to estimate advance tax installments on the Tax page.</FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )} />
+                  <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
+                    <p className="text-xs font-semibold" style={{ fontFamily: "'Manrope', sans-serif" }}>Income tax</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      The Tax page now works out your tax from the new-regime slabs, the Sec 87A rebate (nil tax up to ₹12L) and 4% cess, so there is no slab to pick.
+                    </p>
+                  </div>
                 </div>
                 <motion.button type="submit" whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
                   data-testid="button-save-deductions"
@@ -736,7 +740,7 @@ export default function Settings() {
                 </label>
                 <div className="relative">
                   <span className="absolute left-3 top-2.5 text-muted-foreground text-sm">$</span>
-                  <Input type="number" step="0.01" className="pl-7 rounded-xl h-10"
+                  <Input type="number" step="0.01" min={0.01} className="pl-7 rounded-xl h-10"
                     value={editingProject.rate}
                     onChange={e => setEditingProject(p => p ? { ...p, rate: parseFloat(e.target.value) || 0 } : null)} />
                 </div>
@@ -755,6 +759,7 @@ export default function Settings() {
                 <div className="flex gap-2 flex-wrap">
                   {PROJECT_COLORS.map(c => (
                     <button key={c} type="button" onClick={() => setEditingProject(p => p ? { ...p, color: c } : null)}
+                      aria-label={`${COLOR_NAMES[c] ?? c} colour`} aria-pressed={editingProject.color === c}
                       className="w-7 h-7 rounded-full border-2 transition-all"
                       style={{ backgroundColor: c, borderColor: editingProject.color === c ? "hsl(228,25%,12%)" : "transparent", transform: editingProject.color === c ? "scale(1.2)" : "scale(1)" }} />
                   ))}
@@ -771,12 +776,18 @@ export default function Settings() {
             <button
               onClick={async () => {
                 if (!editingProject) return;
+                if (!editingProject.name.trim()) {
+                  toast({ title: "Project name is required", variant: "destructive" }); return;
+                }
+                if (!(editingProject.rate > 0)) {
+                  toast({ title: "Rate must be greater than 0", variant: "destructive" }); return;
+                }
                 try {
                   await updateProject.mutateAsync({ id: editingProject.id, data: { name: editingProject.name, rate: editingProject.rate, color: editingProject.color, type: editingProject.type } });
                   toast({ title: "Project updated", description: `"${editingProject.name}" saved.` });
                   setEditingProject(null);
-                } catch {
-                  toast({ title: "Error", description: "Failed to update project.", variant: "destructive" });
+                } catch (e) {
+                  toast({ title: "Could not update project", description: e instanceof Error ? e.message : undefined, variant: "destructive" });
                 }
               }}
               disabled={updateProject.isPending}
@@ -792,8 +803,12 @@ export default function Settings() {
       <AlertDialog open={deleteProjectId !== null} onOpenChange={open => !open && setDeleteProjectId(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete Project?</AlertDialogTitle>
-            <AlertDialogDescription>This will permanently delete the project and all associated time entries. This cannot be undone.</AlertDialogDescription>
+            <AlertDialogTitle>
+              Delete {projects.find(p => p.id === deleteProjectId)?.name ? `"${projects.find(p => p.id === deleteProjectId)?.name}"` : "project"}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes the project and all {entriesCount(deleteProjectId)} of its time entries. This cannot be undone.
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

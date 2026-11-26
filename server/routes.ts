@@ -295,6 +295,7 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
         profilePicture: user.profilePicture,
         planType: user.planType ?? "free",
         planExpiresAt: user.planExpiresAt?.toISOString() ?? null,
+        reminderEnabled: user.reminderEnabled ?? false,
       };
       // Keep session user in sync
       req.session.user = safeUser;
@@ -631,7 +632,8 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
 
   app.delete("/api/projects/:id", requireAuth, async (req, res) => {
     try {
-      await storage.deleteProject(req.params.id, req.session.userId!);
+      const deleted = await storage.deleteProject(req.params.id, req.session.userId!);
+      if (!deleted) return res.status(404).json({ message: "Project not found" });
       res.status(204).send();
     } catch (error) {
       console.error("[PROJECTS DELETE] Error:", error);
@@ -727,6 +729,9 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
 
       const project = await storage.getProject(baseEntry.projectId, userId);
       if (!project) return res.status(404).json({ message: "Project not found" });
+      if (project.type !== "fixed" && minutes < 1) {
+        return res.status(400).json({ message: "Time must be at least 1 minute", errors: [{ path: ["minutes"], message: "Time must be at least 1 minute" }] });
+      }
 
       const [deductions, currency] = await Promise.all([
         storage.getDeductions(userId),
@@ -776,9 +781,63 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
     }
   });
 
+  // Edit an entry. Earnings are recalculated with today's deductions but the
+  // entry's original exchange rate, so its INR stays tied to the day it was earned.
+  const updateEntrySchema = z.object({
+    projectId: z.string().min(1).optional(),
+    minutes: z.number().int().min(1, "Time must be at least 1 minute").max(1440, "Cannot log more than 24 hours in a day").optional(),
+    rawInput: z.string().max(20).optional(),
+    date: z.coerce.date().refine((d) => d.getTime() <= Date.now() + 14 * 3600 * 1000, "Date cannot be in the future").optional(),
+    description: z.string().max(500, "Description is too long").nullable().optional(),
+    manualGrossAmount: z.number().positive().max(1_000_000).optional(),
+  }).strict();
+
+  app.patch("/api/entries/:id", requireAuth, async (req, res) => {
+    try {
+      const userId = req.session.userId!;
+      const body = updateEntrySchema.parse(req.body);
+      const existing = await storage.getTimeEntry(req.params.id, userId);
+      if (!existing) return res.status(404).json({ message: "Entry not found" });
+
+      const project = await storage.getProject(body.projectId ?? existing.projectId, userId);
+      if (!project) return res.status(404).json({ message: "Project not found" });
+
+      const minutes = body.minutes ?? existing.minutes;
+      const grossUsd = project.type === "fixed"
+        ? Number(body.manualGrossAmount ?? existing.grossUsd) || 0
+        : (minutes / 60) * Number(project.rate);
+      const deductions = await storage.getDeductions(userId);
+      const deductionService = grossUsd * ((Number(deductions.serviceFee) || 0) / 100);
+      const deductionTds = grossUsd * ((Number(deductions.tds) || 0) / 100);
+      const deductionGst = deductionService * ((Number(deductions.gst) || 0) / 100);
+      const deductionTotal = deductionService + deductionTds + deductionGst;
+      const netUsd = Math.max(0, grossUsd - deductionTotal);
+      const exchangeRate = Number(existing.exchangeRate) || 0;
+
+      const updated = await storage.updateTimeEntry(existing.id, userId, {
+        projectId: project.id,
+        minutes: project.type === "fixed" ? existing.minutes : minutes,
+        ...(body.minutes !== undefined ? { inputFormat: "hm", rawInput: body.rawInput ?? null } : {}),
+        ...(body.date ? { date: body.date } : {}),
+        ...(body.description !== undefined ? { description: body.description } : {}),
+        grossUsd, deductionService, deductionTds, deductionGst, deductionTotal,
+        netUsd, netInr: netUsd * exchangeRate,
+      });
+      res.json(updated);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({ message: "Invalid entry data", errors: error.errors });
+      } else {
+        console.error("[ENTRIES PATCH] Error:", error);
+        res.status(500).json({ message: "Internal server error" });
+      }
+    }
+  });
+
   app.delete("/api/entries/:id", requireAuth, async (req, res) => {
     try {
-      await storage.deleteTimeEntry(req.params.id, req.session.userId!);
+      const deleted = await storage.deleteTimeEntry(req.params.id, req.session.userId!);
+      if (!deleted) return res.status(404).json({ message: "Entry not found" });
       res.status(204).send();
     } catch (error) {
       console.error("[ENTRIES DELETE] Error:", error);
@@ -1114,7 +1173,8 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
 
   app.delete("/api/tds-entries/:id", requireAuth, requirePro, async (req, res) => {
     try {
-      await storage.deleteTdsEntry(req.params.id, req.session.userId!);
+      const deleted = await storage.deleteTdsEntry(req.params.id, req.session.userId!);
+      if (!deleted) return res.status(404).json({ message: "TDS entry not found" });
       res.status(204).send();
     } catch (error) {
       console.error("[TDS DELETE] Error:", error);
@@ -1160,8 +1220,15 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
 
   app.post("/api/withdrawals", requireAuth, async (req, res) => {
     try {
+      const userId = req.session.userId!;
       const validated = insertWithdrawalSchema.parse(req.body);
-      const withdrawal = await storage.createWithdrawal(validated, req.session.userId!);
+      const withdrawal = await storage.createWithdrawal(validated, userId);
+      // The money has left Upwork, so lower the saved available funds to match.
+      // The next Upwork sync replaces this with Upwork's real balance.
+      const { availableFunds } = await storage.getBalance(userId);
+      if (availableFunds !== null) {
+        await storage.setAvailableFunds(userId, Math.max(0, Math.round((availableFunds - validated.netEarnings) * 100) / 100));
+      }
       res.status(201).json(withdrawal);
     } catch (error) {
       if (error instanceof z.ZodError) {
@@ -1192,7 +1259,8 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
 
   app.delete("/api/withdrawals/:id", requireAuth, async (req, res) => {
     try {
-      await storage.deleteWithdrawal(req.params.id, req.session.userId!);
+      const deleted = await storage.deleteWithdrawal(req.params.id, req.session.userId!);
+      if (!deleted) return res.status(404).json({ message: "Withdrawal not found" });
       res.status(204).send();
     } catch (error) {
       console.error("[WITHDRAWALS DELETE] Error:", error);
@@ -1237,13 +1305,14 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
 
         const amount = parseFloat(row.amount);
         if (isNaN(amount) || amount <= 0) { failed.push({ row: i, reason: `Invalid amount: "${row.amount}"` }); continue; }
+        if (amount <= 0.99) { failed.push({ row: i, reason: `Amount is not more than the $0.99 fee: "${row.amount}"` }); continue; }
         const key = wKey(dateVal, amount);
         if (seen.has(key)) { duplicates++; continue; }
         seen.add(key);
 
         const transactionFee = 0.99;
         const withdrawalAmount = Math.max(0, amount - transactionFee);
-        const status = ["pending", "received"].includes((row.status || "").toLowerCase()) ? (row.status || "pending").toLowerCase() : "pending";
+        const status: "pending" | "received" = (row.status || "").toLowerCase() === "received" ? "received" : "pending";
 
         try {
           const w = await storage.createWithdrawal({

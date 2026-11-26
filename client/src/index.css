@@ -408,6 +408,10 @@
     @apply text-lg font-bold text-success font-mono;
   }
 
+  .withdrawal-amount-inr {
+    @apply text-xs text-muted-foreground font-mono;
+  }
+
   .withdrawal-actions {
     @apply flex gap-2 flex-shrink-0;
   }

@@ -125,11 +125,21 @@ export const webhookEvents = pgTable("webhook_events", {
 
 // ── Insert schemas (userId always omitted — set server-side from session) ──
 
+// Latest date an entry may carry: today in India (UTC+14 covers every time zone).
+const latestAllowedDate = () => new Date(Date.now() + 14 * 3600 * 1000);
+const notInFuture = (d: Date) => d.getTime() <= latestAllowedDate().getTime();
+const notTooOld = (d: Date) => d.getFullYear() >= 2000;
+
 export const insertProjectSchema = createInsertSchema(projects).omit({
   id: true,
   userId: true,
   upworkContractId: true,
   createdAt: true,
+}).extend({
+  name: z.string().trim().min(1, "Project name is required").max(100, "Project name is too long"),
+  rate: z.number().positive("Rate must be greater than 0").max(1_000_000, "Rate is too high"),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Colour must be a hex value like #6366f1"),
+  type: z.enum(["hourly", "fixed"]).default("hourly"),
 });
 
 export const insertDeductionSchema = createInsertSchema(deductions).omit({
@@ -164,12 +174,16 @@ export const insertTimeEntrySchema = createInsertSchema(timeEntries).omit({
   externalId: true,
   createdAt: true,
 }).extend({
-  minutes: z.number().int().min(0).optional(),
-  hours: z.number().min(0).optional(),
+  // A day has 1440 minutes. 0 is allowed only for fixed-price milestones (checked in the route).
+  minutes: z.number().int().min(0).max(1440, "Cannot log more than 24 hours in a day").optional(),
+  hours: z.number().min(0).max(24, "Cannot log more than 24 hours in a day").optional(),
   inputFormat: z.enum(["hm", "fractional"]).optional(),
-  rawInput: z.union([z.string(), z.number()]).optional(),
-  date: z.coerce.date({ required_error: "Date is required" }),
-  manualGrossAmount: z.number().optional(),
+  rawInput: z.union([z.string().max(20), z.number()]).optional(),
+  date: z.coerce.date({ required_error: "Date is required" })
+    .refine(notInFuture, "Date cannot be in the future")
+    .refine(notTooOld, "Date is too far in the past"),
+  description: z.string().max(500, "Description is too long").nullish(),
+  manualGrossAmount: z.number().positive("Amount must be greater than 0").max(1_000_000).optional(),
 }).superRefine((data, ctx) => {
   if (typeof data.minutes === "undefined" && typeof data.hours === "undefined") {
     ctx.addIssue({
@@ -194,7 +208,18 @@ export const insertWithdrawalSchema = createInsertSchema(withdrawals).omit({
   externalId: true,
   createdAt: true,
 }).extend({
-  withdrawalDate: z.coerce.date({ required_error: "Withdrawal date is required" }),
+  netEarnings: z.number().positive("Amount must be greater than 0").max(1_000_000, "Amount is too high"),
+  transactionFee: z.number().min(0, "Fee cannot be negative").max(100, "Fee is too high").default(0.99),
+  withdrawalAmount: z.number().positive("Amount after the fee must be greater than 0").max(1_000_000),
+  withdrawalDate: z.coerce.date({ required_error: "Withdrawal date is required" })
+    .refine(notInFuture, "Date cannot be in the future")
+    .refine(notTooOld, "Date is too far in the past"),
+  paymentStatus: z.enum(["pending", "received"]).default("pending"),
+  notes: z.string().max(500, "Notes are too long").nullish(),
+}).superRefine((d, ctx) => {
+  if (Math.abs(d.netEarnings - d.transactionFee - d.withdrawalAmount) > 0.011) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["withdrawalAmount"], message: "Amount after the fee must equal amount minus fee" });
+  }
 });
 
 // ── TypeScript types ──────────────────────────────────────────────────────
@@ -222,7 +247,19 @@ export const insertTdsEntrySchema = createInsertSchema(tdsEntries).omit({
   userId: true,
   createdAt: true,
 }).extend({
-  date: z.coerce.date(),
+  deductorName: z.string().trim().min(1, "Deductor name is required").max(200),
+  panNumber: z.string().trim().toUpperCase()
+    .regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, "PAN must look like ABCDE1234F")
+    .nullish().or(z.literal("").transform(() => null)),
+  amount: z.number().min(0, "TDS cannot be negative").max(100_000_000),
+  grossAmount: z.number().positive("Gross amount must be greater than 0").max(100_000_000),
+  certificateNumber: z.string().trim().max(50).nullish(),
+  quarter: z.string().regex(/^Q[1-4] FY ?\d{4}-\d{2}$/, "Quarter must look like Q1 FY 2026-27"),
+  date: z.coerce.date().refine(notInFuture, "Date cannot be in the future").refine(notTooOld, "Date is too far in the past"),
+}).superRefine((d, ctx) => {
+  if (d.amount > d.grossAmount) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["amount"], message: "TDS cannot be more than the gross amount" });
+  }
 });
 
 export type TdsEntry = typeof tdsEntries.$inferSelect;

@@ -34,10 +34,30 @@ import {
 
 const formSchema = z.object({
     netEarnings: z.coerce.number().min(0.01, "Amount must be at least 0.01"),
-    transactionFee: z.coerce.number().default(0.99),
-    withdrawalDate: z.coerce.date({ required_error: "Withdrawal date is required" }),
-    notes: z.string().optional(),
+    transactionFee: z.coerce.number().min(0, "Fee cannot be negative").default(0.99),
+    withdrawalDate: z.coerce.date({ required_error: "Withdrawal date is required" })
+        .refine((d) => d <= endOfDay(new Date()), "Date cannot be in the future"),
+    notes: z.string().max(500).optional(),
+}).refine((v) => v.netEarnings > v.transactionFee, {
+    path: ["netEarnings"],
+    message: "Amount must be more than the transaction fee",
 });
+
+/**
+ * INR for a withdrawal: the amount saved in its notes ("₹60,202.76"), else its
+ * amount at the rate saved in its notes ("Upwork rate 93.0304"), else an
+ * estimate at today's rate.
+ */
+function withdrawalInr(amountUsd: number, notes: string | null | undefined, currentRate: number) {
+    const saved = notes?.match(/₹\s*([\d,]+(?:\.\d+)?)/);
+    if (saved) return { inr: Number(saved[1].replace(/,/g, "")), estimate: false };
+    const rate = notes?.match(/Upwork rate\s+([\d.]+)/i);
+    if (rate) return { inr: amountUsd * Number(rate[1]), estimate: false };
+    return { inr: amountUsd * currentRate, estimate: true };
+}
+
+const formatInr = (n: number) => `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const formatUsd = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 type SortField = "date" | "amount" | "status";
 type SortOrder = "asc" | "desc";
@@ -115,7 +135,7 @@ export default function History() {
         if (isNaN(val) || val < 0) return;
         await setAvailableFunds.mutateAsync(val);
         setEditingFunds(false);
-        toast({ title: "Available funds updated", description: `Set to $${val.toFixed(2)}` });
+        toast({ title: "Available funds updated", description: `Set to ${formatUsd(val)}` });
     }
 
     const form = useForm<z.infer<typeof formSchema>>({
@@ -138,7 +158,7 @@ export default function History() {
             if (values.netEarnings > withdrawLimit + 0.01) {
                 toast({
                     title: "Insufficient Funds",
-                    description: `You can only withdraw up to $${withdrawLimit.toFixed(2)}`,
+                    description: `You can only withdraw up to ${formatUsd(withdrawLimit)}`,
                     variant: "destructive",
                 });
                 return;
@@ -157,7 +177,7 @@ export default function History() {
 
             toast({
                 title: "Withdrawal Created",
-                description: `Withdrawal of $${withdrawalAmount.toFixed(2)} has been logged.`,
+                description: `Withdrawal of ${formatUsd(withdrawalAmount)} has been logged.`,
             });
 
             form.reset({
@@ -168,10 +188,9 @@ export default function History() {
             });
             setOpen(false);
         } catch (error) {
-            console.error(error);
             toast({
-                title: "Error",
-                description: "Failed to create withdrawal. Please try again.",
+                title: "Could not save withdrawal",
+                description: error instanceof Error ? error.message : "Please try again.",
                 variant: "destructive",
             });
         }
@@ -402,7 +421,7 @@ export default function History() {
                                 ) : (
                                     <div className="flex items-center gap-2">
                                         <p className="text-xl font-bold font-heading text-primary">
-                                            {availableFunds !== null ? `$${availableFunds.toFixed(2)}` : `$${availableBalance.toFixed(2)}`}
+                                            {formatUsd(availableFunds !== null ? availableFunds : availableBalance)}
                                         </p>
                                         <button
                                             onClick={() => { setFundsInput(availableFunds !== null ? availableFunds.toFixed(2) : availableBalance.toFixed(2)); setEditingFunds(true); }}
@@ -412,7 +431,9 @@ export default function History() {
                                         </button>
                                     </div>
                                 )}
-                                <p className="text-xs text-muted-foreground mt-0.5">Calc: ${availableBalance.toFixed(2)}</p>
+                                <p className="text-xs text-muted-foreground mt-0.5" title="Net earnings from your time entries minus everything withdrawn. Upwork's real balance is updated by the Upwork sync or when you edit it.">
+                                    {availableFunds !== null ? "Updates by Upwork sync · " : ""}Earned − withdrawn: {formatUsd(availableBalance)}
+                                </p>
                             </div>
                         </CardContent>
                     </Card>
@@ -438,7 +459,7 @@ export default function History() {
                             <DialogHeader>
                                 <DialogTitle>Create Withdrawal</DialogTitle>
                                 <DialogDescription>
-                                    Record a new withdrawal. Available: <span className="font-bold text-primary">${(availableFunds ?? availableBalance).toFixed(2)}</span>
+                                    Record a new withdrawal. Available: <span className="font-bold text-primary">{formatUsd(availableFunds ?? availableBalance)}</span>
                                 </DialogDescription>
                             </DialogHeader>
                             <Form {...form}>
@@ -487,14 +508,16 @@ export default function History() {
                                         <div className="flex justify-between items-center">
                                             <p className="text-sm text-muted-foreground">Amount to Receive</p>
                                             <div className="text-right">
-                                                <p className="text-2xl font-bold text-green-600">${calculatedWithdrawalAmount.toFixed(2)}</p>
+                                                <p className="text-2xl font-bold text-green-600">{formatUsd(calculatedWithdrawalAmount)}</p>
                                                 <p className="text-xs text-muted-foreground">
-                                                    ≈ ₹{(calculatedWithdrawalAmount * (currencySettings?.usdToInr || 84.0)).toFixed(2)}
+                                                    ≈ {formatInr(calculatedWithdrawalAmount * (currencySettings?.usdToInr || 84.0))}
                                                 </p>
                                             </div>
                                         </div>
                                         <p className="text-xs text-muted-foreground text-right border-t border-border/50 pt-2 mt-2">
-                                            {watchedNetEarnings?.toFixed(2) || "0.00"} - {watchedTransactionFee?.toFixed(2) || "0.00"} = {calculatedWithdrawalAmount.toFixed(2)}
+                                            {(watchedNetEarnings || 0) > 0 && (watchedNetEarnings || 0) <= (watchedTransactionFee || 0)
+                                                ? "Amount must be more than the fee"
+                                                : `${formatUsd(Number(watchedNetEarnings) || 0)} − ${formatUsd(Number(watchedTransactionFee) || 0)} fee = ${formatUsd(calculatedWithdrawalAmount)}`}
                                         </p>
                                     </div>
 
@@ -530,7 +553,7 @@ export default function History() {
                                             <FormItem>
                                                 <FormLabel>Notes (Optional)</FormLabel>
                                                 <FormControl>
-                                                    <Input placeholder="Payment reference, bank details, etc." {...field} />
+                                                    <Input placeholder="Payment reference or note (don't enter bank details)" maxLength={500} {...field} />
                                                 </FormControl>
                                                 <FormMessage />
                                             </FormItem>
@@ -554,7 +577,7 @@ export default function History() {
                     <CardContent className="pt-6">
                         <div className="space-y-2">
                             <p className="text-xs text-muted-foreground font-medium uppercase">Total Withdrawn</p>
-                            <p className="text-2xl font-bold text-green-600">${stats.total.toFixed(2)}</p>
+                            <p className="text-2xl font-bold text-green-600">{formatUsd(stats.total)}</p>
                             <p className="text-xs text-muted-foreground">{stats.count} transaction{stats.count !== 1 ? 's' : ''}</p>
                         </div>
                     </CardContent>
@@ -564,7 +587,7 @@ export default function History() {
                     <CardContent className="pt-6">
                         <div className="space-y-2">
                             <p className="text-xs text-muted-foreground font-medium uppercase">Avg. Amount</p>
-                            <p className="text-2xl font-bold text-blue-600">${stats.avg.toFixed(2)}</p>
+                            <p className="text-2xl font-bold text-blue-600">{formatUsd(stats.avg)}</p>
                             <p className="text-xs text-muted-foreground">Per withdrawal</p>
                         </div>
                     </CardContent>
@@ -574,8 +597,8 @@ export default function History() {
                     <CardContent className="pt-6">
                         <div className="space-y-2">
                             <p className="text-xs text-muted-foreground font-medium uppercase">Received</p>
-                            <p className="text-2xl font-bold text-emerald-600">${stats.received.toFixed(2)}</p>
-                            <Badge variant="default" className="w-fit mt-1">Received</Badge>
+                            <p className="text-2xl font-bold text-emerald-600">{formatUsd(stats.received)}</p>
+                            <Badge className="w-fit mt-1 bg-emerald-600 text-white hover:bg-emerald-600">Received</Badge>
                         </div>
                     </CardContent>
                 </Card>
@@ -584,8 +607,8 @@ export default function History() {
                     <CardContent className="pt-6">
                         <div className="space-y-2">
                             <p className="text-xs text-muted-foreground font-medium uppercase">Pending</p>
-                            <p className="text-2xl font-bold text-amber-600">${stats.pending.toFixed(2)}</p>
-                            <Badge variant="secondary" className="w-fit mt-1">Pending</Badge>
+                            <p className="text-2xl font-bold text-amber-600">{formatUsd(stats.pending)}</p>
+                            <Badge variant="secondary" className="w-fit mt-1 bg-amber-100 text-amber-800 hover:bg-amber-100">Pending</Badge>
                         </div>
                     </CardContent>
                 </Card>
@@ -634,7 +657,7 @@ export default function History() {
                                 />
                                 <Tooltip
                                     contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }}
-                                    formatter={(value: number) => `$${value.toFixed(2)}`}
+                                    formatter={(value: number) => formatUsd(value)}
                                 />
                                 <Line
                                     type="monotone"
@@ -868,7 +891,7 @@ export default function History() {
                                                 {format(new Date(withdrawal.withdrawalDate), "PPP")}
                                             </p>
                                             <p className="withdrawal-meta">
-                                                Net: ${withdrawal.netEarnings.toFixed(2)} - Fee: ${withdrawal.transactionFee.toFixed(2)}
+                                                Before fee: {formatUsd(withdrawal.netEarnings)} · Fee: {formatUsd(withdrawal.transactionFee)}
                                             </p>
                                             {withdrawal.notes && (
                                                 <p className="withdrawal-notes">{withdrawal.notes}</p>
@@ -878,10 +901,19 @@ export default function History() {
 
                                     <div className="withdrawal-amount-status">
                                         <p className="withdrawal-amount">
-                                            ${withdrawal.withdrawalAmount.toFixed(2)}
+                                            {formatUsd(withdrawal.withdrawalAmount)}
                                         </p>
+                                        {(() => {
+                                            const { inr, estimate } = withdrawalInr(withdrawal.withdrawalAmount, withdrawal.notes, currencySettings?.usdToInr || 84.0);
+                                            return (
+                                                <p className="withdrawal-amount-inr" title={estimate ? "Estimate at today's rate" : "At the rate on the withdrawal date"}>
+                                                    {estimate ? "≈ " : ""}{formatInr(inr)}
+                                                </p>
+                                            );
+                                        })()}
                                         <Badge
                                             variant={withdrawal.paymentStatus === "received" ? "default" : "secondary"}
+                                            className={withdrawal.paymentStatus === "received" ? "bg-emerald-600 text-white hover:bg-emerald-600" : "bg-amber-100 text-amber-800 hover:bg-amber-100"}
                                         >
                                             {withdrawal.paymentStatus === "received" ? "Received" : "Pending"}
                                         </Badge>
@@ -893,6 +925,7 @@ export default function History() {
                                             variant="outline"
                                             onClick={() => handleStatusUpdate(withdrawal.id, withdrawal.paymentStatus)}
                                             title={withdrawal.paymentStatus === "pending" ? "Mark as Received" : "Mark as Pending"}
+                                            aria-label={`${withdrawal.paymentStatus === "pending" ? "Mark as received" : "Mark as pending"}: ${formatUsd(withdrawal.withdrawalAmount)} on ${format(new Date(withdrawal.withdrawalDate), "d MMM yyyy")}`}
                                             onContextMenu={(e) => e.preventDefault()}
                                         >
                                             <CheckCircle className="h-4 w-4" />
@@ -902,6 +935,7 @@ export default function History() {
                                             variant="outline"
                                             onClick={() => handleDelete(withdrawal.id)}
                                             title="Delete Withdrawal"
+                                            aria-label={`Delete withdrawal of ${formatUsd(withdrawal.withdrawalAmount)} on ${format(new Date(withdrawal.withdrawalDate), "d MMM yyyy")}`}
                                         >
                                             <Trash2 className="h-4 w-4" />
                                         </Button>

@@ -4,22 +4,32 @@ import { queryClient } from "./lib/queryClient";
 import { Toaster } from "@/components/ui/toaster";
 import { Analytics } from "@vercel/analytics/react";
 import Layout from "@/components/layout";
-import Dashboard from "@/pages/dashboard";
-import Profile from "@/pages/profile";
-import QuickEntry from "@/pages/quick-entry";
-import Weekly from "@/pages/weekly";
-import History from "@/pages/history";
-import Settings from "@/pages/settings";
-import TaxPage from "@/pages/tax";
-import Billing from "@/pages/billing";
-import NotFound from "@/pages/not-found";
-import Login from "@/pages/login";
-import Register from "@/pages/register";
-import LandingPage from "@/pages/landing";
-import Privacy from "@/pages/privacy";
-import Terms from "@/pages/terms";
 import { useAuthStore } from "@/stores/auth-store";
-import { useEffect } from "react";
+import { useEffect, lazy, Suspense } from "react";
+
+// Pages load on demand so the first visit doesn't download every page (and the PDF/3D libraries).
+const Dashboard = lazy(() => import("@/pages/dashboard"));
+const Profile = lazy(() => import("@/pages/profile"));
+const QuickEntry = lazy(() => import("@/pages/quick-entry"));
+const Weekly = lazy(() => import("@/pages/weekly"));
+const History = lazy(() => import("@/pages/history"));
+const Settings = lazy(() => import("@/pages/settings"));
+const TaxPage = lazy(() => import("@/pages/tax"));
+const Billing = lazy(() => import("@/pages/billing"));
+const NotFound = lazy(() => import("@/pages/not-found"));
+const Login = lazy(() => import("@/pages/login"));
+const Register = lazy(() => import("@/pages/register"));
+const LandingPage = lazy(() => import("@/pages/landing"));
+const Privacy = lazy(() => import("@/pages/privacy"));
+const Terms = lazy(() => import("@/pages/terms"));
+
+function PageFallback() {
+  return (
+    <div className="min-h-[40vh] flex items-center justify-center" role="status" aria-label="Loading page">
+      <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+    </div>
+  );
+}
 
 // Protected route wrapper
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
@@ -31,7 +41,10 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
 
   return (
     <Layout>
-      <Component />
+      {/* Inside the layout, so the sidebar stays put while a page loads. */}
+      <Suspense fallback={<PageFallback />}>
+        <Component />
+      </Suspense>
     </Layout>
   );
 }
@@ -60,6 +73,7 @@ function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
+      <Suspense fallback={<PageFallback />}>
       <Switch>
         {/* Auth routes - redirect to dashboard if already authenticated */}
         <Route path="/login">
@@ -108,13 +122,16 @@ function App() {
         <Route path="/:rest*">
           {isAuthenticated ? (
             <Layout>
-              <NotFound />
+              <Suspense fallback={<PageFallback />}>
+                <NotFound />
+              </Suspense>
             </Layout>
           ) : (
             <Redirect to="/login" />
           )}
         </Route>
       </Switch>
+      </Suspense>
       <Toaster />
       <Analytics />
     </QueryClientProvider>
