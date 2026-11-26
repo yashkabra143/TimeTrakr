@@ -74,6 +74,9 @@ async function apiRequest(method: string, url: string, body?: unknown) {
   return data;
 }
 
+/** YYYY-MM-DD in the browser's own time zone (toISOString would give the UTC day). */
+const localYmd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const USE_44ADA_KEY = "timetrakr.tax.use44ADA";
 
@@ -567,7 +570,7 @@ export default function TaxPage() {
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1 block">Date *</label>
-                  <Input type="date" min={`${fy.start}-04-01`} max={[`${fy.end}-03-31`, today.toISOString().slice(0, 10)].sort()[0]} value={tdsForm.date} onChange={(e) => setTdsForm({ ...tdsForm, date: e.target.value })} className="h-9 text-sm rounded-xl" required />
+                  <Input type="date" min={`${fy.start}-04-01`} max={[`${fy.end}-03-31`, localYmd(today)].sort()[0]} value={tdsForm.date} onChange={(e) => setTdsForm({ ...tdsForm, date: e.target.value })} className="h-9 text-sm rounded-xl" required />
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1 block">PAN</label>

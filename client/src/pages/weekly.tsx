@@ -12,6 +12,7 @@ const fade = (i = 0) => ({
   animate: { opacity: 1, y: 0, transition: { duration: 0.4, delay: i * 0.06, ease: EASE_OUT_EXPO } },
 });
 
+import { displayNet } from "@shared/money";
 const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export default function Weekly() {
@@ -50,6 +51,7 @@ export default function Weekly() {
       minutes: we.reduce((a, e) => a + (e.minutes || 0), 0),
       gross:   we.reduce((a, e) => a + (e.grossUsd || 0), 0),
       netUsd:  we.reduce((a, e) => a + (e.netUsd || 0), 0),
+      deductions: we.reduce((a, e) => a + (e.deductionTotal || 0), 0),
       netInr:  we.reduce((a, e) => a + (e.netInr || 0), 0),
     };
   };
@@ -197,7 +199,7 @@ export default function Weekly() {
                     <div className="flex justify-between items-baseline">
                       <span className="text-xs text-muted-foreground" style={{ fontFamily: "'Manrope', sans-serif" }}>Net USD</span>
                       <span className="text-sm font-semibold tabular-nums text-primary" style={{ fontFamily: "'DM Mono', monospace" }}>
-                        {usd(totals.netUsd)}
+                        {usd(displayNet(totals.gross, totals.deductions))}
                       </span>
                     </div>
                     <div className="flex justify-between items-baseline pt-2 border-t border-border/40">

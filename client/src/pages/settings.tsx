@@ -27,10 +27,25 @@ const COLOR_NAMES: Record<string, string> = {
   "#06b6d4": "Cyan", "#f97316": "Orange", "#14b8a6": "Teal", "#6366f1": "Indigo", "#a855f7": "Purple",
 };
 
-/** First palette colour no project uses yet, so new projects stand out. */
+function hue(hex: string): number {
+  const n = parseInt(hex.slice(1), 16);
+  const r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  if (d === 0) return 0;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+
+/**
+ * The palette colour whose hue is furthest from every colour already in use,
+ * so a new project never looks like an existing one (violet next to purple).
+ */
 function nextFreeColor(used: string[]): string {
-  const taken = new Set(used.map((c) => c.toLowerCase()));
-  return PROJECT_COLORS.find((c) => !taken.has(c)) ?? PROJECT_COLORS[used.length % PROJECT_COLORS.length];
+  const valid = used.filter((c) => /^#[0-9a-f]{6}$/i.test(c));
+  if (valid.length === 0) return PROJECT_COLORS[0];
+  const usedHues = valid.map(hue);
+  const gap = (c: string) => Math.min(...usedHues.map((u) => { const d = Math.abs(hue(c) - u); return Math.min(d, 360 - d); }));
+  return [...PROJECT_COLORS].sort((a, b) => gap(b) - gap(a))[0];
 }
 
 const newProjectSchema = z.object({

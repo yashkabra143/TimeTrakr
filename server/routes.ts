@@ -1222,10 +1222,17 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
     try {
       const userId = req.session.userId!;
       const validated = insertWithdrawalSchema.parse(req.body);
+      // Can't withdraw more than is there: Upwork's balance if known, else earned minus withdrawn
+      // (the same limit the form shows).
+      const { availableFunds, availableBalance } = await storage.getBalance(userId);
+      const limit = availableFunds ?? availableBalance;
+      if (validated.netEarnings > limit + 0.01) {
+        const message = `Amount is more than your available funds ($${limit.toFixed(2)})`;
+        return res.status(400).json({ message, errors: [{ path: ["netEarnings"], message }] });
+      }
       const withdrawal = await storage.createWithdrawal(validated, userId);
       // The money has left Upwork, so lower the saved available funds to match.
       // The next Upwork sync replaces this with Upwork's real balance.
-      const { availableFunds } = await storage.getBalance(userId);
       if (availableFunds !== null) {
         await storage.setAvailableFunds(userId, Math.max(0, Math.round((availableFunds - validated.netEarnings) * 100) / 100));
       }
@@ -1259,8 +1266,20 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
 
   app.delete("/api/withdrawals/:id", requireAuth, async (req, res) => {
     try {
-      const deleted = await storage.deleteWithdrawal(req.params.id, req.session.userId!);
+      const userId = req.session.userId!;
+      const target = (await storage.getWithdrawals(userId)).find(w => w.id === req.params.id);
+      const deleted = await storage.deleteWithdrawal(req.params.id, userId);
       if (!deleted) return res.status(404).json({ message: "Withdrawal not found" });
+      // Undo: deleting a withdrawal typed in by hand in the last 7 days gives its
+      // amount back to available funds (older or Upwork-synced ones are history).
+      const recent = target && !target.externalId &&
+        Date.now() - new Date(target.createdAt).getTime() < 7 * 86_400_000;
+      if (recent) {
+        const { availableFunds } = await storage.getBalance(userId);
+        if (availableFunds !== null) {
+          await storage.setAvailableFunds(userId, Math.round((availableFunds + target.netEarnings) * 100) / 100);
+        }
+      }
       res.status(204).send();
     } catch (error) {
       console.error("[WITHDRAWALS DELETE] Error:", error);

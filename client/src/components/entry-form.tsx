@@ -9,7 +9,7 @@ import { Calendar as CalendarIcon, Calculator, ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
 import { motion } from "framer-motion";
-import { useEffect, useState } from "react";
+import { useMemo } from "react";
 import { useProjects, useDeductions, useCurrencySettings, useCreateTimeEntry, useTimeEntries } from "@/lib/hooks";
 import { formatMinutesReadable, parseHoursText } from "@shared/time";
 
@@ -38,8 +38,6 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
   const { data: entries = [] } = useTimeEntries();
   const createEntry = useCreateTimeEntry();
   const { toast } = useToast();
-  const [calculated, setCalculated] = useState({ gross: 0, netUsd: 0, netInr: 0 });
-  const [remainingBudget, setRemainingBudget] = useState(0);
 
   const isLoading = projectsLoading || deductionsLoading || currencyLoading;
 
@@ -53,27 +51,28 @@ export function EntryForm({ onSuccess, className }: { onSuccess?: () => void; cl
   const watchedProjectId = form.watch("projectId");
   const parsedHours = parseHoursText(watchedHours ?? "");
 
-  useEffect(() => {
+  // Derived values, not state: setting state from an effect whose dependencies
+  // include query defaults (a new [] each render while loading) looped forever (BUG-18).
+  const parsedMinutes = parsedHours.ok ? parsedHours.minutes : 0;
+  const { calculated, remainingBudget } = useMemo(() => {
     const project = projects.find(p => p.id === watchedProjectId);
-    if (project && deductions && currency) {
-      let gross = 0;
-      if (project.type === "fixed") {
-        const paid = entries.filter(e => e.projectId === project.id).reduce((s, e) => s + (e.grossUsd || 0), 0);
-        setRemainingBudget(Math.max(0, project.rate - paid));
-        gross = watchedAmount || 0;
-      } else {
-        // Only estimate from valid input (no negative or over-24h amounts).
-        gross = parsedHours.ok ? (parsedHours.minutes / 60) * project.rate : 0;
-      }
-      const svcAmt = gross * ((deductions.serviceFee || 0) / 100);
-      const tdsAmt = gross * ((deductions.tds || 0) / 100);
-      const gstAmt = svcAmt * ((deductions.gst || 0) / 100);
-      const netUsd = Math.max(0, gross - svcAmt - tdsAmt - gstAmt);
-      setCalculated({ gross, netUsd, netInr: netUsd * currency.usdToInr });
+    if (!project || !deductions || !currency) return { calculated: { gross: 0, netUsd: 0, netInr: 0 }, remainingBudget: 0 };
+    let gross = 0;
+    let remaining = 0;
+    if (project.type === "fixed") {
+      const paid = entries.filter(e => e.projectId === project.id).reduce((s, e) => s + (e.grossUsd || 0), 0);
+      remaining = Math.max(0, project.rate - paid);
+      gross = Number(watchedAmount) || 0;
     } else {
-      setCalculated({ gross: 0, netUsd: 0, netInr: 0 });
+      // Only estimate from valid input (no negative or over-24h amounts).
+      gross = (parsedMinutes / 60) * project.rate;
     }
-  }, [parsedHours.ok, parsedHours.ok ? parsedHours.minutes : 0, watchedAmount, watchedProjectId, projects, deductions, currency, entries]);
+    const svcAmt = gross * ((deductions.serviceFee || 0) / 100);
+    const tdsAmt = gross * ((deductions.tds || 0) / 100);
+    const gstAmt = svcAmt * ((deductions.gst || 0) / 100);
+    const netUsd = Math.max(0, gross - svcAmt - tdsAmt - gstAmt);
+    return { calculated: { gross, netUsd, netInr: netUsd * currency.usdToInr }, remainingBudget: remaining };
+  }, [parsedMinutes, watchedAmount, watchedProjectId, projects, deductions, currency, entries]);
 
   async function onSubmit(values: z.infer<typeof formSchema>) {
     try {

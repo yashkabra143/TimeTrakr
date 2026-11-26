@@ -57,7 +57,7 @@ import { useToast } from "@/hooks/use-toast";
 
 const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const inr = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
-const cents = (n: number) => Math.round(n * 100) / 100;
+import { cents, displayNet } from "@shared/money";
 import { AnimatedEmptyState } from "@/components/animated-empty-state";
 import { cn } from "@/lib/utils";
 import { CalendarIcon, X } from "lucide-react";
@@ -201,7 +201,7 @@ export default function Dashboard() {
   // Show net as the difference of the rounded figures so the cards add up.
   const grossShown = cents(summary.grossUsd);
   const deductionsShown = cents(summary.deductions);
-  const netShown = Math.max(0, cents(grossShown - deductionsShown));
+  const netShown = displayNet(summary.grossUsd, summary.deductions);
 
   const lineChartData = React.useMemo(() => {
     let start = currentInterval.start;

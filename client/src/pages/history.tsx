@@ -404,6 +404,7 @@ export default function History() {
                                         <span className="text-primary font-bold">$</span>
                                         <input
                                             autoFocus
+                                            aria-label="Upwork available funds in USD"
                                             type="number"
                                             step="0.01"
                                             className="w-24 text-lg font-bold font-heading text-primary bg-transparent border-b border-primary outline-none"
@@ -411,10 +412,10 @@ export default function History() {
                                             onChange={e => setFundsInput(e.target.value)}
                                             onKeyDown={e => { if (e.key === "Enter") handleSaveFunds(); if (e.key === "Escape") setEditingFunds(false); }}
                                         />
-                                        <button onClick={handleSaveFunds} className="text-primary hover:text-primary/70 ml-1">
+                                        <button onClick={handleSaveFunds} aria-label="Save available funds" title="Save" className="text-primary hover:text-primary/70 ml-1">
                                             <Check className="h-4 w-4" />
                                         </button>
-                                        <button onClick={() => setEditingFunds(false)} className="text-muted-foreground hover:text-foreground">
+                                        <button onClick={() => setEditingFunds(false)} aria-label="Cancel editing available funds" title="Cancel" className="text-muted-foreground hover:text-foreground">
                                             <X className="h-4 w-4" />
                                         </button>
                                     </div>
@@ -426,6 +427,8 @@ export default function History() {
                                         <button
                                             onClick={() => { setFundsInput(availableFunds !== null ? availableFunds.toFixed(2) : availableBalance.toFixed(2)); setEditingFunds(true); }}
                                             className="text-muted-foreground hover:text-primary transition-colors"
+                                            aria-label="Edit Upwork available funds"
+                                            title="Edit Upwork available funds"
                                         >
                                             <Pencil className="h-3.5 w-3.5" />
                                         </button>

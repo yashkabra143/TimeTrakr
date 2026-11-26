@@ -213,6 +213,7 @@ export function useDeleteWithdrawal() {
     mutationFn: (id: string) => api.deleteWithdrawal(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["withdrawals"] });
+      queryClient.invalidateQueries({ queryKey: ["balance"] });
     },
   });
 }
