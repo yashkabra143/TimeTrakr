@@ -30,3 +30,19 @@ describe("taxableIncome", () => {
     expect(taxableIncome({ grossInr: 10_00_000, netInr: 8_80_000, use44ADA: false })).toBe(8_80_000);
   });
 });
+
+import { oldRegimeTax, incomeTax } from "../../shared/tax";
+
+describe("old regime (ENH-07)", () => {
+  it("is nil up to ₹5L after the Sec 87A rebate", () => {
+    expect(oldRegimeTax(5_00_000).totalTax).toBe(0);
+  });
+  it("uses 5/20/30% slabs plus 4% cess", () => {
+    // 10L: 12,500 + 1,00,000 = 1,12,500 + 4% = 1,17,000
+    expect(oldRegimeTax(10_00_000).totalTax).toBe(1_17_000);
+  });
+  it("subtracts old-regime deductions before tax", () => {
+    expect(incomeTax(11_50_000, "old", 1_50_000).totalTax).toBe(1_17_000);
+    expect(incomeTax(11_50_000, "new", 1_50_000).totalTax).toBe(0);
+  });
+});

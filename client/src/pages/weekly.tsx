@@ -125,6 +125,56 @@ export default function Weekly() {
         </motion.div>
       </motion.div>
 
+      {/* All projects combined (ENH-05) */}
+      {projects.length > 0 && (() => {
+        const all = projects.map(p => getWeeklyTotal(p.id));
+        const sum = all.reduce((a, t) => ({
+          minutes: a.minutes + t.minutes, gross: a.gross + t.gross,
+          deductions: a.deductions + t.deductions, netInr: a.netInr + t.netInr,
+        }), { minutes: 0, gross: 0, deductions: 0, netInr: 0 });
+        const perDay = days.map(day => projects.reduce((m, p) => m + getDayData(p.id, day).minutes, 0));
+        const busiest = Math.max(1, ...perDay);
+        return (
+          <motion.section {...fade(1)} aria-label="Week total, all projects"
+            className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
+            <div className="flex items-baseline justify-between gap-3 flex-wrap">
+              <h2 className="text-sm font-bold" style={{ fontFamily: "'Syne', sans-serif" }}>Week total · all projects</h2>
+              <span className="text-xs text-muted-foreground" style={{ fontFamily: "'Manrope', sans-serif" }}>
+                {format(weekStart, "d MMM")} – {format(weekEnd, "d MMM yyyy")}
+              </span>
+            </div>
+            <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {[
+                { label: "Hours", value: formatMinutesReadable(sum.minutes) },
+                { label: "Gross USD", value: usd(sum.gross) },
+                { label: "Net USD", value: usd(displayNet(sum.gross, sum.deductions)) },
+                { label: "Net INR", value: `₹${sum.netInr.toLocaleString("en-IN", { maximumFractionDigits: 0 })}` },
+              ].map(s => (
+                <div key={s.label} className="rounded-xl p-3" style={{ background: "hsl(220,15%,97%)", border: "1px solid hsl(220,15%,90%)" }}>
+                  <dt className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground" style={{ fontFamily: "'DM Mono', monospace" }}>{s.label}</dt>
+                  <dd className="text-lg font-bold tabular-nums mt-0.5" style={{ fontFamily: "'Syne', sans-serif" }}>{s.value}</dd>
+                </div>
+              ))}
+            </dl>
+            <div className="grid grid-cols-7 gap-1.5" role="list" aria-label="Hours per day">
+              {days.map((day, i) => (
+                <div key={day.toISOString()} role="listitem" className="flex flex-col items-center gap-1">
+                  <div className="h-14 w-full flex items-end rounded-md bg-muted/40 overflow-hidden">
+                    <div className="w-full rounded-md" style={{ height: `${(perDay[i] / busiest) * 100}%`, background: "hsl(38,92%,50%)" }} />
+                  </div>
+                  <span className={cn("text-[10px] font-semibold", isSameDay(day, new Date()) && "text-primary")} style={{ fontFamily: "'DM Mono', monospace" }}>
+                    {format(day, "EEE")}
+                  </span>
+                  <span className="text-[10px] text-muted-foreground tabular-nums" style={{ fontFamily: "'DM Mono', monospace" }}>
+                    {perDay[i] ? `${Math.floor(perDay[i] / 60)}:${String(perDay[i] % 60).padStart(2, "0")}` : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </motion.section>
+        );
+      })()}
+
       {/* Project cards */}
       {projects.length === 0 ? (
         <motion.div {...fade(1)}

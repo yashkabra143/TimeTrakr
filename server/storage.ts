@@ -86,6 +86,7 @@ export interface IStorage {
   getWithdrawal(id: string, userId: string): Promise<Withdrawal | undefined>;
   createWithdrawal(withdrawal: InsertWithdrawal, userId: string): Promise<Withdrawal>;
   updateWithdrawalStatus(id: string, status: string, userId: string): Promise<Withdrawal | undefined>;
+  updateWithdrawal(id: string, userId: string, values: Partial<typeof withdrawals.$inferInsert>): Promise<Withdrawal | undefined>;
   deleteWithdrawal(id: string, userId: string): Promise<boolean>;
 
   // Subscriptions / Webhook events
@@ -433,6 +434,14 @@ export class DatabaseStorage implements IStorage {
     const [updated] = await db
       .update(withdrawals)
       .set({ paymentStatus: status })
+      .where(and(eq(withdrawals.id, id), eq(withdrawals.userId, userId)))
+      .returning();
+    return updated ?? undefined;
+  }
+
+  async updateWithdrawal(id: string, userId: string, values: Partial<typeof withdrawals.$inferInsert>): Promise<Withdrawal | undefined> {
+    const { id: _id, userId: _u, externalId: _e, createdAt: _c, ...safe } = values;
+    const [updated] = await db.update(withdrawals).set(safe)
       .where(and(eq(withdrawals.id, id), eq(withdrawals.userId, userId)))
       .returning();
     return updated ?? undefined;

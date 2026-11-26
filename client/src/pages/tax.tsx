@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { newRegimeTax, taxableIncome, ADVANCE_TAX_THRESHOLD, REBATE_LIMIT } from "@shared/tax";
+import { incomeTax, taxableIncome, ADVANCE_TAX_THRESHOLD, REBATE_LIMIT, OLD_REBATE_LIMIT, type TaxRegime } from "@shared/tax";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -78,11 +78,7 @@ async function apiRequest(method: string, url: string, body?: unknown) {
 const localYmd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-const USE_44ADA_KEY = "timetrakr.tax.use44ADA";
-
-function readUse44ADA(): boolean {
-  try { return localStorage.getItem(USE_44ADA_KEY) === "1"; } catch { return false; }
-}
+interface TaxPaymentRow { fyStart: number; installment: number; amount: number; paidOn: string; challan: string | null }
 
 // ── Sub-components ─────────────────────────────────────────────────────────
 
@@ -129,15 +125,31 @@ export default function TaxPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
   const isPro = useIsPro();
-  const [use44ADA, setUse44ADAState] = useState(readUse44ADA);
-  const setUse44ADA = (v: boolean) => {
-    setUse44ADAState(v);
-    try { localStorage.setItem(USE_44ADA_KEY, v ? "1" : "0"); } catch { /* preference only */ }
-  };
+  // Tax choices are saved to the account (Settings → deductions row), not the browser.
+  const saveTaxChoice = useMutation({
+    mutationFn: (body: { taxRegime?: TaxRegime; oldRegimeDeductions?: number; use44ADA?: boolean }) => apiRequest("PATCH", "/api/deductions", body),
+    onSuccess: (data) => qc.setQueryData(["/api/deductions"], data),
+    onError: (err: Error) => toast({ title: "Could not save", description: err.message, variant: "destructive" }),
+  });
+  const [oldDedInput, setOldDedInput] = useState<string | null>(null);
+  const [payingInst, setPayingInst] = useState<number | null>(null);
+  const [payForm, setPayForm] = useState({ amount: "", paidOn: "", challan: "" });
 
   // ── Data fetching ─────────────────────────────────────────────────────────
   const { data: entries = [] } = useQuery<any[]>({ queryKey: ["/api/entries"], queryFn: () => apiRequest("GET", "/api/entries") });
   const { data: deductions } = useQuery<any>({ queryKey: ["/api/deductions"], queryFn: () => apiRequest("GET", "/api/deductions") });
+  const { data: taxPayments = [] } = useQuery<TaxPaymentRow[]>({ queryKey: ["/api/tax-payments"], queryFn: () => apiRequest("GET", "/api/tax-payments") });
+
+  const savePayment = useMutation({
+    mutationFn: (body: { fyStart: number; installment: number; amount: number; paidOn: string; challan: string | null }) => apiRequest("PUT", "/api/tax-payments", body),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["/api/tax-payments"] }); setPayingInst(null); toast({ title: "Instalment marked as paid" }); },
+    onError: (err: Error) => toast({ title: "Could not save payment", description: err.message, variant: "destructive" }),
+  });
+  const removePayment = useMutation({
+    mutationFn: (inst: number) => apiRequest("DELETE", `/api/tax-payments/${fy.start}/${inst}`),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["/api/tax-payments"] }); toast({ title: "Payment removed" }); },
+    onError: (err: Error) => toast({ title: "Could not remove payment", description: err.message, variant: "destructive" }),
+  });
   const { data: tdsEntries = [] } = useQuery<any[]>({ queryKey: ["/api/tds-entries"], queryFn: () => apiRequest("GET", "/api/tds-entries") });
 
   const deleteTds = useMutation({
@@ -170,6 +182,9 @@ export default function TaxPage() {
   }, [fyEntries]);
 
   const isGstRegistered = deductions?.isGstRegistered ?? false;
+  const regime: TaxRegime = deductions?.taxRegime === "old" ? "old" : "new";
+  const oldRegimeDeductions = Number(deductions?.oldRegimeDeductions) || 0;
+  const use44ADA = !!deductions?.use44ADA;
 
   // Advance tax: project annual income from YTD (a past FY is already complete).
   const { fromDate, toDate } = useMemo(() => ({ fromDate: fyRange(fy).from, toDate: fyRange(fy).to }), [fy]);
@@ -178,7 +193,7 @@ export default function TaxPage() {
   const projectedAnnualInr = (totals.netInr / monthsElapsed) * 12;
   const projectedGrossInr = (totals.grossInr / monthsElapsed) * 12;
   const projectedTaxable = taxableIncome({ grossInr: projectedGrossInr, netInr: projectedAnnualInr, use44ADA });
-  const taxCalc = newRegimeTax(projectedTaxable);
+  const taxCalc = incomeTax(projectedTaxable, regime, oldRegimeDeductions);
   const estimatedTax = taxCalc.totalTax;
 
   // Quarterly GST (platform GST paid = ITC)
@@ -201,13 +216,24 @@ export default function TaxPage() {
   const taxAfterTds = Math.max(0, estimatedTax - tdsCredit);
   const advanceTaxNeeded = taxAfterTds >= ADVANCE_TAX_THRESHOLD;
 
-  // Advance tax installment due dates (relative to chosen FY)
+  // Payments already made for this FY, by instalment number (1–4).
+  const paidByInst = useMemo(() => {
+    const m: Record<number, TaxPaymentRow> = {};
+    taxPayments.filter((p) => p.fyStart === fy.start).forEach((p) => { m[p.installment] = p; });
+    return m;
+  }, [taxPayments, fy.start]);
+  const totalPaid = Object.values(paidByInst).reduce((s, p) => s + (p.amount || 0), 0);
+
+  // Advance tax installment due dates (relative to chosen FY). Each instalment is the
+  // cumulative share due by its date minus what was already paid before it.
   const installments = useMemo(() => {
+    let paidBefore = 0;
     return ADVANCE_TAX_INSTALLMENTS.map((inst, i) => {
-      const prevCum = i === 0 ? 0 : ADVANCE_TAX_INSTALLMENTS[i - 1].cumPct;
       const base = advanceTaxNeeded ? taxAfterTds : 0;
-      const payNow = ((inst.cumPct - prevCum) / 100) * base;
       const cumPay = (inst.cumPct / 100) * base;
+      const payNow = Math.max(0, cumPay - paidBefore);
+      const paid = paidByInst[i + 1];
+      paidBefore += paid?.amount ?? 0;
       // Due date year: Q4 uses fy.end year, others use fy.start year
       const dueYear = inst.dueMonth === 2 ? fy.end : fy.start;
       const dueDate = new Date(dueYear, inst.dueMonth, inst.dueDay);
@@ -216,9 +242,9 @@ export default function TaxPage() {
         const prevYear = prev.dueMonth === 2 ? fy.end : fy.start;
         return today > new Date(prevYear, prev.dueMonth, prev.dueDay);
       });
-      return { ...inst, payNow, cumPay, dueDate, isPast, isNext };
+      return { ...inst, number: i + 1, payNow, cumPay, dueDate, isPast, isNext, paid };
     });
-  }, [taxAfterTds, advanceTaxNeeded, fy, today]);
+  }, [taxAfterTds, advanceTaxNeeded, fy, today, paidByInst]);
 
   const availableFYs = [currentFY, { start: currentFY.start - 1, end: currentFY.end - 1 }];
 
@@ -359,9 +385,9 @@ export default function TaxPage() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <StatCard label="Net Earned" value={fmt(totals.netInr)} sub={`${fyEntries.length} entries`} color="amber" />
           <StatCard label="Est. Tax Liability" value={fmt(estimatedTax)}
-            sub={estimatedTax === 0 && projectedTaxable > 0 && projectedTaxable <= REBATE_LIMIT
-              ? "nil after Sec 87A rebate (new regime)"
-              : `${taxCalc.effectiveRate.toFixed(1)}% effective · new regime`} color="red" />
+            sub={estimatedTax === 0 && projectedTaxable > 0 && taxCalc.taxableIncome <= (regime === "new" ? REBATE_LIMIT : OLD_REBATE_LIMIT)
+              ? `nil after Sec 87A rebate (${regime} regime)`
+              : `${taxCalc.effectiveRate.toFixed(1)}% effective · ${regime} regime`} color="red" />
           <StatCard label="TDS Credit (Platform)" value={fmt(totals.platformTdsInr)} sub="claimable" color="green" />
           <StatCard label={isGstRegistered ? "GST Paid (ITC)" : "GST Paid to Platform"} value={fmt(totals.gstPaidInr)}
             sub={isGstRegistered ? "input credit" : "not claimable (not GST-registered)"} color="blue" />
@@ -380,10 +406,44 @@ export default function TaxPage() {
             subtitle={`Based on ${fmt(totals.netInr)} earned so far → projected ${fmt(projectedAnnualInr)}/year → taxable ${fmt(projectedTaxable)} → tax ${fmt(estimatedTax)} incl. 4% cess`}
           />
 
-          <label className="flex items-center gap-2 mb-4 text-xs text-muted-foreground cursor-pointer select-none" style={{ fontFamily: "'Manrope', sans-serif" }}>
-            <input type="checkbox" checked={use44ADA} onChange={(e) => setUse44ADA(e.target.checked)} className="h-3.5 w-3.5 accent-amber-500" />
-            Use Sec 44ADA presumptive income (50% of gross receipts is taxed)
-          </label>
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-3 mb-4 text-xs" style={{ fontFamily: "'Manrope', sans-serif" }}>
+            <div className="space-y-1">
+              <span className="block font-semibold text-muted-foreground" id="regime-label">Tax regime</span>
+              <div className="inline-flex rounded-lg border border-border p-0.5" role="radiogroup" aria-labelledby="regime-label">
+                {(["new", "old"] as const).map((r) => (
+                  <button key={r} type="button" role="radio" aria-checked={regime === r}
+                    onClick={() => regime !== r && saveTaxChoice.mutate({ taxRegime: r })}
+                    className={cn("px-3 h-7 rounded-md font-semibold transition-colors",
+                      regime === r ? "bg-amber-500 text-amber-950" : "text-muted-foreground hover:text-foreground")}>
+                    {r === "new" ? "New (default)" : "Old"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {regime === "old" && (
+              <div className="space-y-1">
+                <label htmlFor="old-ded" className="block font-semibold text-muted-foreground">Deductions: 80C, 80D etc. (₹)</label>
+                <Input id="old-ded" type="number" min={0} step="1" className="h-8 w-40 text-sm rounded-lg"
+                  value={oldDedInput ?? String(oldRegimeDeductions)}
+                  onChange={(e) => setOldDedInput(e.target.value)}
+                  onBlur={() => {
+                    const v = Math.max(0, Number(oldDedInput));
+                    if (oldDedInput !== null && Number.isFinite(v) && v !== oldRegimeDeductions) saveTaxChoice.mutate({ oldRegimeDeductions: v });
+                    setOldDedInput(null);
+                  }} />
+              </div>
+            )}
+            <label className="flex items-center gap-2 text-muted-foreground cursor-pointer select-none pb-1.5">
+              <input type="checkbox" checked={use44ADA} onChange={(e) => saveTaxChoice.mutate({ use44ADA: e.target.checked })} className="h-3.5 w-3.5 accent-amber-500" />
+              Use Sec 44ADA presumptive income (50% of gross receipts is taxed)
+            </label>
+          </div>
+
+          {totalPaid > 0 && (
+            <p className="text-xs mb-3" style={{ fontFamily: "'Manrope', sans-serif" }}>
+              Paid so far this year: <strong>{fmt(totalPaid)}</strong> · Still to pay: <strong>{fmt(Math.max(0, taxAfterTds - totalPaid))}</strong>
+            </p>
+          )}
 
           {!advanceTaxNeeded && (
             <div className="flex items-center gap-3 p-3 mb-3 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm" style={{ fontFamily: "'Manrope', sans-serif" }}>
@@ -397,16 +457,20 @@ export default function TaxPage() {
               <div
                 key={inst.label}
                 className={cn(
-                  "flex items-center gap-4 p-4 rounded-xl border transition-all",
-                  inst.isNext
+                  "flex flex-wrap items-center gap-4 p-4 rounded-xl border transition-all",
+                  inst.paid
+                    ? "border-emerald-200 bg-emerald-50/60"
+                    : inst.isNext
                     ? "border-amber-300 bg-amber-50"
                     : inst.isPast
-                    ? "border-border bg-muted/30 opacity-70"
+                    ? "border-border bg-muted/30"
                     : "border-border bg-background"
                 )}
               >
                 <div className="shrink-0">
-                  {inst.isPast ? (
+                  {inst.paid ? (
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                  ) : inst.isPast ? (
                     <CheckCircle2 className="w-5 h-5 text-muted-foreground" />
                   ) : inst.isNext ? (
                     <AlertCircle className="w-5 h-5 text-amber-600" />
@@ -418,12 +482,17 @@ export default function TaxPage() {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-semibold" style={{ fontFamily: "'Manrope', sans-serif" }}>{inst.label}</span>
-                    {inst.isPast && inst.payNow > 0 && (
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
-                        Due date passed
+                    {inst.paid && (
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                        Paid
                       </span>
                     )}
-                    {inst.isNext && inst.payNow > 0 && (
+                    {!inst.paid && inst.isPast && inst.payNow > 0 && (
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-red-100 text-red-700">
+                        Overdue
+                      </span>
+                    )}
+                    {!inst.paid && inst.isNext && inst.payNow > 0 && (
                       <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-amber-950">
                         Due Soon
                       </span>
@@ -435,17 +504,77 @@ export default function TaxPage() {
                 </div>
 
                 <div className="text-right shrink-0">
-                  <p className="text-base font-bold" style={{ fontFamily: "'DM Mono', monospace" }}>{fmt(inst.payNow)}</p>
-                  <p className="text-[11px] text-muted-foreground">
-                    {inst.payNow === 0 ? "nothing to pay" : inst.isPast ? "due date passed, check it was paid" : "pay this installment"}
-                  </p>
+                  {inst.paid ? (
+                    <>
+                      <p className="text-base font-bold text-emerald-700" style={{ fontFamily: "'DM Mono', monospace" }}>{fmt(inst.paid.amount)}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        paid {new Date(inst.paid.paidOn).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+                        {inst.paid.challan ? ` · ${inst.paid.challan}` : ""}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-base font-bold" style={{ fontFamily: "'DM Mono', monospace" }}>{fmt(inst.payNow)}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {inst.payNow === 0 ? "nothing to pay" : inst.isPast ? "overdue: interest (Sec 234C) may apply" : "pay this installment"}
+                      </p>
+                    </>
+                  )}
                 </div>
+
+                <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer select-none shrink-0" style={{ fontFamily: "'Manrope', sans-serif" }}>
+                  <input type="checkbox" className="h-4 w-4 accent-emerald-600"
+                    checked={!!inst.paid || payingInst === inst.number}
+                    aria-label={`${inst.label} paid`}
+                    onChange={(e) => {
+                      if (inst.paid) { removePayment.mutate(inst.number); return; }
+                      if (e.target.checked) {
+                        setPayForm({ amount: String(Math.round(inst.payNow)), paidOn: localYmd(today < inst.dueDate ? today : inst.dueDate), challan: "" });
+                        setPayingInst(inst.number);
+                      } else setPayingInst(null);
+                    }} />
+                  Paid
+                </label>
+
+                {payingInst === inst.number && !inst.paid && (
+                  <form className="basis-full flex flex-wrap items-end gap-3 pt-3 border-t border-border/60"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const amount = Number(payForm.amount);
+                      if (!(amount >= 0) || !payForm.paidOn) { toast({ title: "Enter the amount and date paid", variant: "destructive" }); return; }
+                      if (payForm.paidOn > localYmd(today)) { toast({ title: "Date cannot be in the future", variant: "destructive" }); return; }
+                      savePayment.mutate({ fyStart: fy.start, installment: inst.number, amount, paidOn: payForm.paidOn, challan: payForm.challan.trim() || null });
+                    }}>
+                    <div className="space-y-1">
+                      <label htmlFor={`pay-amt-${inst.number}`} className="block text-[11px] font-semibold text-muted-foreground">Amount paid (₹)</label>
+                      <Input id={`pay-amt-${inst.number}`} type="number" min={0} step="1" className="h-8 w-32 text-sm rounded-lg"
+                        value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor={`pay-date-${inst.number}`} className="block text-[11px] font-semibold text-muted-foreground">Paid on</label>
+                      <Input id={`pay-date-${inst.number}`} type="date" max={localYmd(today)} className="h-8 text-sm rounded-lg"
+                        value={payForm.paidOn} onChange={(e) => setPayForm({ ...payForm, paidOn: e.target.value })} />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor={`pay-challan-${inst.number}`} className="block text-[11px] font-semibold text-muted-foreground">Challan no. (optional)</label>
+                      <Input id={`pay-challan-${inst.number}`} maxLength={50} className="h-8 w-40 text-sm rounded-lg"
+                        value={payForm.challan} onChange={(e) => setPayForm({ ...payForm, challan: e.target.value })} />
+                    </div>
+                    <button type="submit" disabled={savePayment.isPending}
+                      className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-50">
+                      {savePayment.isPending ? "Saving…" : "Save"}
+                    </button>
+                    <button type="button" onClick={() => setPayingInst(null)} className="h-8 px-3 rounded-lg border text-xs font-semibold">Cancel</button>
+                  </form>
+                )}
               </div>
             ))}
           </div>
 
           <p className="text-[11px] text-muted-foreground mt-4 italic">
-            * Estimates only, new tax regime (slabs from FY 2025-26: nil to ₹4L, 5% ₹4–8L, 10% ₹8–12L, 15% ₹12–16L, 20% ₹16–20L, 25% ₹20–24L, 30% above), Sec 87A rebate up to ₹12L taxable income, 4% cess. Consult a CA for your actual liability.
+            {regime === "new"
+              ? "* Estimates only, new tax regime (slabs from FY 2025-26: nil to ₹4L, 5% ₹4–8L, 10% ₹8–12L, 15% ₹12–16L, 20% ₹16–20L, 25% ₹20–24L, 30% above), Sec 87A rebate up to ₹12L taxable income, 4% cess. Consult a CA for your actual liability."
+              : "* Estimates only, old tax regime (nil to ₹2.5L, 5% ₹2.5–5L, 20% ₹5–10L, 30% above), Sec 87A rebate up to ₹5L taxable income, your deductions above, 4% cess. Consult a CA for your actual liability."}
           </p>
         </motion.div>
 
@@ -658,8 +787,10 @@ export default function TaxPage() {
                   { label: "Indian Client TDS (Sec 194J)", value: fmt(indianTdsTotal) },
                   { label: "Total TDS Credit", value: fmt(tdsCredit), bold: true },
                   { label: `Projected Taxable Income${use44ADA ? " (Sec 44ADA, 50% of gross)" : ""}`, value: fmt(projectedTaxable) },
-                  { label: "Estimated Income Tax (new regime, incl. 4% cess)", value: fmt(estimatedTax), bold: true, red: true },
-                  { label: "Projected Net Tax Payable (after TDS credit)", value: fmt(taxAfterTds), bold: true, red: true },
+                  ...(regime === "old" ? [{ label: "Old-regime deductions (80C, 80D etc.)", value: fmt(oldRegimeDeductions) }] : []),
+                  { label: `Estimated Income Tax (${regime} regime, incl. 4% cess)`, value: fmt(estimatedTax), bold: true, red: true },
+                  ...(totalPaid > 0 ? [{ label: "Advance tax already paid", value: fmt(totalPaid) }] : []),
+                  { label: totalPaid > 0 ? "Projected Net Tax Payable (after TDS and advance tax paid)" : "Projected Net Tax Payable (after TDS credit)", value: fmt(Math.max(0, taxAfterTds - totalPaid)), bold: true, red: true },
                 ].map((row, i) => (
                   <tr key={i}>
                     <td className={cn("py-2.5 pr-4", row.bold && "font-semibold")}>{row.label}</td>

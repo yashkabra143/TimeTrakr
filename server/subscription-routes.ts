@@ -191,6 +191,28 @@ export function registerSubscriptionRoutes(app: Express) {
     }
   });
 
+  // ── GET /api/subscriptions/invoices (ENH-06) ──────────────────────────────
+  // Payment history for the user's Razorpay subscription.
+  app.get("/api/subscriptions/invoices", requireAuth, async (req: Request, res: Response) => {
+    try {
+      const user = await storage.getUserById(req.session.userId!);
+      if (!user?.razorpaySubId) return res.json([]);
+      const result: any = await getRazorpay().invoices.all({ subscription_id: user.razorpaySubId, count: 50 } as any);
+      const items = (result?.items ?? []).map((inv: any) => ({
+        id: inv.id,
+        date: new Date(((inv.paid_at || inv.issued_at || inv.created_at) ?? 0) * 1000).toISOString(),
+        amount: (Number(inv.amount_paid || inv.amount) || 0) / 100, // paise → ₹
+        currency: inv.currency ?? "INR",
+        status: inv.status as string,
+        url: inv.short_url ?? null,
+      }));
+      return res.json(items);
+    } catch (error) {
+      console.error("[SUBSCRIPTIONS INVOICES] Error:", error);
+      return res.status(502).json({ message: "Couldn't load payment history from Razorpay. Try again later." });
+    }
+  });
+
   // ── POST /api/webhooks/razorpay ───────────────────────────────────────────
   // Receives Razorpay subscription lifecycle events. No auth — called by Razorpay servers.
   // Verifies HMAC signature using rawBody, processes idempotently.

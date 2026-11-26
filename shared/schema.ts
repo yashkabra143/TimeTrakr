@@ -46,9 +46,25 @@ export const deductions = pgTable("deductions", {
   gst: real("gst").notNull().default(18),
   transferFee: real("transfer_fee").notNull().default(0.99),
   isGstRegistered: boolean("is_gst_registered").notNull().default(false),
-  taxSlabRate: real("tax_slab_rate").notNull().default(30),
+  taxSlabRate: real("tax_slab_rate").notNull().default(30), // no longer used; kept for old rows
+  // Tax page choices (ENH-07)
+  taxRegime: text("tax_regime").notNull().default("new"),          // "new" | "old"
+  oldRegimeDeductions: real("old_regime_deductions").notNull().default(0), // 80C, 80D etc. (INR)
+  use44ADA: boolean("use_44ada").notNull().default(false),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+// Advance tax instalments the user has marked as paid (ENH-07).
+export const taxPayments = pgTable("tax_payments", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull(),
+  fyStart: integer("fy_start").notNull(),      // 2026 for FY 2026-27
+  installment: integer("installment").notNull(), // 1–4
+  amount: real("amount").notNull(),            // INR actually paid
+  paidOn: timestamp("paid_on").notNull(),
+  challan: text("challan"),                    // challan / BSR reference, optional
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [uniqueIndex("tax_payments_user_fy_inst_idx").on(t.userId, t.fyStart, t.installment)]);
 
 export const currencySettings = pgTable("currency_settings", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -146,7 +162,20 @@ export const insertDeductionSchema = createInsertSchema(deductions).omit({
   id: true,
   userId: true,
   updatedAt: true,
+}).extend({
+  taxRegime: z.enum(["new", "old"]).optional(),
+  oldRegimeDeductions: z.number().min(0).max(1_00_00_000).optional(),
+  use44ADA: z.boolean().optional(),
 });
+
+export const insertTaxPaymentSchema = z.object({
+  fyStart: z.number().int().min(2000).max(2100),
+  installment: z.number().int().min(1).max(4),
+  amount: z.number().min(0, "Amount cannot be negative").max(100_000_000),
+  paidOn: z.coerce.date().refine((d) => d.getTime() <= Date.now() + 14 * 3600 * 1000, "Date cannot be in the future"),
+  challan: z.string().trim().max(50).nullish(),
+});
+export type TaxPayment = typeof taxPayments.$inferSelect;
 
 export const insertCurrencySettingsSchema = createInsertSchema(currencySettings).omit({
   id: true,

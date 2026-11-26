@@ -16,6 +16,7 @@ import {
   History,
   Timer,
   FileText,
+  ListChecks,
 } from "lucide-react";
 import { useState } from "react";
 import { useAuthStore } from "@/stores/auth-store";
@@ -34,6 +35,7 @@ const NAV_ITEMS = [
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { label: "Quick Entry", href: "/quick-entry", icon: Zap },
   { label: "Weekly", href: "/weekly", icon: Calendar },
+  { label: "Entries", href: "/entries", icon: ListChecks },
   { label: "History", href: "/history", icon: History },
   { label: "Tax", href: "/tax", icon: FileText },
   { label: "Billing", href: "/billing", icon: CreditCard },

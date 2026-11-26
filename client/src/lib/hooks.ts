@@ -207,6 +207,17 @@ export function useUpdateWithdrawalStatus() {
   });
 }
 
+export function useUpdateWithdrawal() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...data }: { id: string } & Parameters<typeof api.updateWithdrawal>[1]) => api.updateWithdrawal(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["withdrawals"] });
+      queryClient.invalidateQueries({ queryKey: ["balance"] });
+    },
+  });
+}
+
 export function useDeleteWithdrawal() {
   const queryClient = useQueryClient();
   return useMutation({

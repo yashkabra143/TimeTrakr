@@ -158,6 +158,16 @@ export async function updateWithdrawalStatus(id: string, status: string): Promis
   return response.json();
 }
 
+export async function updateWithdrawal(id: string, data: { netEarnings?: number; transactionFee?: number; withdrawalDate?: string; notes?: string | null; paymentStatus?: string }): Promise<Withdrawal> {
+  const response = await fetch(`${API_URL}/withdrawals/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  if (!response.ok) throw await apiError(response, "Failed to update withdrawal");
+  return response.json();
+}
+
 export async function deleteWithdrawal(id: string): Promise<void> {
   const response = await fetch(`${API_URL}/withdrawals/${id}`, {
     method: "DELETE",

@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { Plus, Trash2, CheckCircle, Calendar as CalendarIcon, Wallet, Download, ArrowUpDown, TrendingUp, Upload, X, SlidersHorizontal, Pencil, Check } from "lucide-react";
 import { CsvImportDialog } from "@/components/csv-import-dialog";
+import { EditWithdrawalDialog } from "@/components/edit-withdrawal-dialog";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
@@ -77,6 +78,7 @@ export default function History() {
     const [confirmStatusId, setConfirmStatusId] = useState<string | null>(null);
     const [confirmStatusValue, setConfirmStatusValue] = useState<string | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+    const [editingWithdrawalId, setEditingWithdrawalId] = useState<string | null>(null);
 
     // Filter & Sort States
     const [statusFilter, setStatusFilter] = useState<"all" | "received" | "pending">("all");
@@ -926,6 +928,15 @@ export default function History() {
                                         <Button
                                             size="icon"
                                             variant="outline"
+                                            onClick={() => setEditingWithdrawalId(withdrawal.id)}
+                                            title="Edit withdrawal"
+                                            aria-label={`Edit withdrawal of ${formatUsd(withdrawal.withdrawalAmount)} on ${format(new Date(withdrawal.withdrawalDate), "d MMM yyyy")}`}
+                                        >
+                                            <Pencil className="h-4 w-4" />
+                                        </Button>
+                                        <Button
+                                            size="icon"
+                                            variant="outline"
                                             onClick={() => handleStatusUpdate(withdrawal.id, withdrawal.paymentStatus)}
                                             title={withdrawal.paymentStatus === "pending" ? "Mark as Received" : "Mark as Pending"}
                                             aria-label={`${withdrawal.paymentStatus === "pending" ? "Mark as received" : "Mark as pending"}: ${formatUsd(withdrawal.withdrawalAmount)} on ${format(new Date(withdrawal.withdrawalDate), "d MMM yyyy")}`}
@@ -1016,6 +1027,11 @@ export default function History() {
                     </div>
                 </AlertDialogContent>
             </AlertDialog>
+            <EditWithdrawalDialog
+                withdrawal={withdrawals.find(w => w.id === editingWithdrawalId) ?? null}
+                open={!!editingWithdrawalId}
+                onOpenChange={(o) => { if (!o) setEditingWithdrawalId(null); }}
+            />
         </div >
     );
 }

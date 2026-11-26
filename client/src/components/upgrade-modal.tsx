@@ -46,15 +46,15 @@ const PRO_FEATURES = [
   "CA-ready PDF export",
 ];
 
-export function UpgradeModal({ open, onOpenChange, featureName }: UpgradeModalProps) {
-  const [selectedPlan, setSelectedPlan] = useState<"monthly" | "annual">("monthly");
+/** Starts Razorpay checkout for a plan. Shared by the upgrade popup and the Billing page. */
+export function useRazorpayCheckout(onDone?: () => void) {
   const [isLoading, setIsLoading] = useState(false);
   const createSub = useCreateSubscription();
   const verifySub = useVerifySubscription();
   const { toast } = useToast();
   const [, navigate] = useLocation();
 
-  const handleUpgrade = async () => {
+  const start = async (selectedPlan: "monthly" | "annual") => {
     setIsLoading(true);
     try {
       const scriptLoaded = await loadRazorpayScript();
@@ -79,7 +79,7 @@ export function UpgradeModal({ open, onOpenChange, featureName }: UpgradeModalPr
         }) => {
           try {
             await verifySub.mutateAsync(response);
-            onOpenChange(false);
+            onDone?.();
             toast({ title: "Pro activated!", description: "Welcome to TimeTrakr Pro. Enjoy all premium features." });
             navigate("/billing?success=1");
           } catch (err) {
@@ -101,6 +101,14 @@ export function UpgradeModal({ open, onOpenChange, featureName }: UpgradeModalPr
       setIsLoading(false);
     }
   };
+
+  return { start, isLoading: isLoading || createSub.isPending };
+}
+
+export function UpgradeModal({ open, onOpenChange, featureName }: UpgradeModalProps) {
+  const [selectedPlan, setSelectedPlan] = useState<"monthly" | "annual">("monthly");
+  const checkout = useRazorpayCheckout(() => onOpenChange(false));
+  const handleUpgrade = () => checkout.start(selectedPlan);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -184,11 +192,11 @@ export function UpgradeModal({ open, onOpenChange, featureName }: UpgradeModalPr
         {/* CTA */}
         <button
           onClick={handleUpgrade}
-          disabled={isLoading || createSub.isPending}
+          disabled={checkout.isLoading}
           className="w-full mt-4 py-3 rounded-xl bg-amber-500 text-amber-950 font-bold text-sm hover:bg-amber-400 transition-colors disabled:opacity-50"
           style={{ fontFamily: "'Manrope', sans-serif" }}
         >
-          {isLoading || createSub.isPending ? "Loading..." : `Subscribe — ${selectedPlan === "monthly" ? "₹349/mo" : "₹2,999/yr"}`}
+          {checkout.isLoading ? "Loading..." : `Subscribe — ${selectedPlan === "monthly" ? "₹349/mo" : "₹2,999/yr"}`}
         </button>
 
         <p className="text-[11px] text-center text-muted-foreground mt-2">

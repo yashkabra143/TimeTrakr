@@ -1,4 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
+import { buildBackup, restoreBackup } from "./backup.js";
+import { backupSchema } from "./backup-plan.js";
+import { listTaxPayments, upsertTaxPayment, deleteTaxPayment } from "./tax-payments.js";
 import { createServer, type Server } from "http";
 import { storage } from "./storage.js";
 import { getLiveUsdInr, refreshUserCurrency } from "./exchange-rate.js";
@@ -13,6 +16,7 @@ import {
   insertTimeEntrySchema,
   insertWithdrawalSchema,
   insertTdsEntrySchema,
+  insertTaxPaymentSchema,
 } from "../shared/schema.js";
 import { minutesToHoursDecimal, parseTimeInput } from "../shared/time.js";
 import { scrypt, randomBytes, timingSafeEqual } from "crypto";
@@ -996,6 +1000,73 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
 
   // ── Upwork auto-sync ──────────────────────────────────────────────────────
   // Settings: create / view / revoke the sync key used by the weekly agent.
+  // ── Advance tax payments (ENH-07) ─────────────────────────────────────────
+  app.get("/api/tax-payments", requireAuth, async (req, res) => {
+    try {
+      res.json(await listTaxPayments(req.session.userId!));
+    } catch (error) {
+      console.error("[TAX PAYMENTS GET] Error:", error);
+      res.status(500).json({ message: "Internal server error" });
+    }
+  });
+
+  app.put("/api/tax-payments", requireAuth, async (req, res) => {
+    try {
+      const body = insertTaxPaymentSchema.parse(req.body);
+      res.json(await upsertTaxPayment(req.session.userId!, body));
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({ message: "Invalid payment", errors: error.errors });
+      } else {
+        console.error("[TAX PAYMENTS PUT] Error:", error);
+        res.status(500).json({ message: "Internal server error" });
+      }
+    }
+  });
+
+  app.delete("/api/tax-payments/:fyStart/:installment", requireAuth, async (req, res) => {
+    try {
+      const fyStart = Number(req.params.fyStart);
+      const installment = Number(req.params.installment);
+      if (!Number.isInteger(fyStart) || !Number.isInteger(installment)) return res.status(400).json({ message: "Invalid instalment" });
+      const deleted = await deleteTaxPayment(req.session.userId!, fyStart, installment);
+      if (!deleted) return res.status(404).json({ message: "Payment not found" });
+      res.status(204).send();
+    } catch (error) {
+      console.error("[TAX PAYMENTS DELETE] Error:", error);
+      res.status(500).json({ message: "Internal server error" });
+    }
+  });
+
+  // ── Backup & Restore (ENH-04) ─────────────────────────────────────────────
+  app.get("/api/backup", requireAuth, async (req, res) => {
+    try {
+      const backup = await buildBackup(req.session.userId!);
+      res.setHeader("Content-Disposition", `attachment; filename="timetrakr-backup-${new Date().toISOString().slice(0, 10)}.json"`);
+      res.json(backup);
+    } catch (error) {
+      console.error("[BACKUP GET] Error:", error);
+      res.status(500).json({ message: "Internal server error" });
+    }
+  });
+
+  // Adds records from a backup that aren't already in the account. Never changes or deletes.
+  app.post("/api/restore", requireAuth, async (req, res) => {
+    try {
+      const dryRun = req.query.dryRun === "1";
+      const backup = backupSchema.parse(req.body);
+      const summary = await restoreBackup(req.session.userId!, backup, dryRun);
+      res.json(summary);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({ message: "This file isn't a valid TimeTrakr backup", errors: error.errors.slice(0, 10) });
+      } else {
+        console.error("[RESTORE POST] Error:", error);
+        res.status(500).json({ message: "Internal server error" });
+      }
+    }
+  });
+
   app.get("/api/sync/key", requireAuth, async (req, res) => {
     try {
       res.json(await getSyncStatus(req.session.userId!));
@@ -1247,20 +1318,56 @@ export async function registerRoutes(app: Express): Promise<Server | null> {
     }
   });
 
+  // Edit a withdrawal (ENH-03): status alone, or amount/fee/date/notes too.
+  const updateWithdrawalSchema = z.object({
+    paymentStatus: z.enum(["pending", "received"]).optional(),
+    netEarnings: z.number().positive("Amount must be greater than 0").max(1_000_000).optional(),
+    transactionFee: z.number().min(0, "Fee cannot be negative").max(100).optional(),
+    withdrawalDate: z.coerce.date()
+      .refine((d) => d.getTime() <= Date.now() + 14 * 3600 * 1000, "Date cannot be in the future")
+      .refine((d) => d.getFullYear() >= 2000, "Date is too far in the past").optional(),
+    notes: z.string().max(500, "Notes are too long").nullable().optional(),
+  }).strict().refine((b) => Object.keys(b).length > 0, "Nothing to update");
+
   app.patch("/api/withdrawals/:id", requireAuth, async (req, res) => {
     try {
-      const { paymentStatus } = req.body;
-      if (!paymentStatus) return res.status(400).json({ message: "Payment status is required" });
-      if (!["pending", "received"].includes(paymentStatus)) {
-        return res.status(400).json({ message: "paymentStatus must be 'pending' or 'received'" });
+      const userId = req.session.userId!;
+      const body = updateWithdrawalSchema.parse(req.body);
+      const existing = (await storage.getWithdrawals(userId)).find(w => w.id === req.params.id);
+      if (!existing) return res.status(404).json({ message: "Withdrawal not found" });
+
+      const netEarnings = body.netEarnings ?? existing.netEarnings;
+      const transactionFee = body.transactionFee ?? existing.transactionFee;
+      if (netEarnings <= transactionFee) {
+        const message = "Amount must be more than the transaction fee";
+        return res.status(400).json({ message, errors: [{ path: ["netEarnings"], message }] });
       }
 
-      const withdrawal = await storage.updateWithdrawalStatus(req.params.id, paymentStatus, req.session.userId!);
+      const withdrawal = await storage.updateWithdrawal(existing.id, userId, {
+        ...body,
+        netEarnings,
+        transactionFee,
+        withdrawalAmount: Math.round((netEarnings - transactionFee) * 100) / 100,
+      });
       if (!withdrawal) return res.status(404).json({ message: "Withdrawal not found" });
+
+      // A recent hand-typed withdrawal already lowered available funds; keep them in step.
+      const recent = !existing.externalId && Date.now() - new Date(existing.createdAt).getTime() < 7 * 86_400_000;
+      const delta = netEarnings - existing.netEarnings;
+      if (recent && Math.abs(delta) > 0.001) {
+        const { availableFunds } = await storage.getBalance(userId);
+        if (availableFunds !== null) {
+          await storage.setAvailableFunds(userId, Math.max(0, Math.round((availableFunds - delta) * 100) / 100));
+        }
+      }
       res.json(withdrawal);
     } catch (error) {
-      console.error("[WITHDRAWALS PATCH] Error:", error);
-      res.status(500).json({ message: "Internal server error" });
+      if (error instanceof z.ZodError) {
+        res.status(400).json({ message: "Invalid withdrawal data", errors: error.errors });
+      } else {
+        console.error("[WITHDRAWALS PATCH] Error:", error);
+        res.status(500).json({ message: "Internal server error" });
+      }
     }
   });
 

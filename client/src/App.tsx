@@ -12,6 +12,7 @@ const Dashboard = lazy(() => import("@/pages/dashboard"));
 const Profile = lazy(() => import("@/pages/profile"));
 const QuickEntry = lazy(() => import("@/pages/quick-entry"));
 const Weekly = lazy(() => import("@/pages/weekly"));
+const Entries = lazy(() => import("@/pages/entries"));
 const History = lazy(() => import("@/pages/history"));
 const Settings = lazy(() => import("@/pages/settings"));
 const TaxPage = lazy(() => import("@/pages/tax"));
@@ -101,6 +102,9 @@ function App() {
         </Route>
         <Route path="/weekly">
           <ProtectedRoute component={Weekly} />
+        </Route>
+        <Route path="/entries">
+          <ProtectedRoute component={Entries} />
         </Route>
         <Route path="/history">
           <ProtectedRoute component={History} />

@@ -1,9 +1,10 @@
 import { useState, useEffect } from "react";
 import { useLocation } from "wouter";
 import { useCurrentUser, useSubscriptionStatus, useCancelSubscription, useIsPro } from "@/lib/hooks";
-import { UpgradeModal } from "@/components/upgrade-modal";
+import { useRazorpayCheckout } from "@/components/upgrade-modal";
+import { useQuery } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
-import { CreditCard, Check, Sparkles, AlertTriangle } from "lucide-react";
+import { CreditCard, Check, Sparkles, AlertTriangle, Receipt, ExternalLink } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -45,7 +46,6 @@ function maskSubId(id: string | null | undefined): string {
 }
 
 export default function BillingPage() {
-  const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState<"monthly" | "annual">("monthly");
   const [, navigate] = useLocation();
@@ -55,6 +55,20 @@ export default function BillingPage() {
   const { data: subStatus } = useSubscriptionStatus();
   const cancelSub = useCancelSubscription();
   const isPro = useIsPro();
+  // Billing already shows the plans, so Subscribe opens Razorpay directly (no second plan popup).
+  const checkout = useRazorpayCheckout();
+
+  interface Invoice { id: string; date: string; amount: number; currency: string; status: string; url: string | null }
+  const invoicesQuery = useQuery<Invoice[]>({
+    queryKey: ["subscription-invoices"],
+    queryFn: async () => {
+      const r = await fetch("/api/subscriptions/invoices");
+      const data = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(data?.message || "Couldn't load payment history");
+      return data;
+    },
+    retry: false,
+  });
 
   // Handle ?success=1 redirect from Razorpay (D-11)
   useEffect(() => {
@@ -240,12 +254,13 @@ export default function BillingPage() {
 
             {/* CTA */}
             <button
-              onClick={() => setUpgradeOpen(true)}
-              className="flex items-center gap-2 h-10 px-6 rounded-xl bg-amber-500 text-amber-950 text-sm font-semibold hover:bg-amber-400 transition-colors"
+              onClick={() => checkout.start(selectedPlan)}
+              disabled={checkout.isLoading}
+              className="flex items-center gap-2 h-10 px-6 rounded-xl bg-amber-500 text-amber-950 text-sm font-semibold hover:bg-amber-400 transition-colors disabled:opacity-50"
               style={{ fontFamily: "'Manrope', sans-serif" }}
             >
               <Sparkles className="w-4 h-4" />
-              Subscribe — {selectedPlan === "monthly" ? "₹349/mo" : "₹2,999/yr"}
+              {checkout.isLoading ? "Opening checkout…" : `Subscribe — ${selectedPlan === "monthly" ? "₹349/mo" : "₹2,999/yr"}`}
             </button>
 
             <p className="text-[11px] text-muted-foreground mt-3">
@@ -305,10 +320,52 @@ export default function BillingPage() {
             </p>
           </div>
         )}
+        {/* Payment history (ENH-06) */}
+        {(razorpaySubId || (invoicesQuery.data?.length ?? 0) > 0) && (
+          <div className="bg-card rounded-2xl border border-border p-6">
+            <div className="flex items-start gap-3 mb-5">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-200 flex items-center justify-center shrink-0 mt-0.5">
+                <Receipt className="w-4 h-4 text-amber-600" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold" style={{ fontFamily: "'Syne', sans-serif" }}>Payment History</h2>
+                <p className="text-xs text-muted-foreground mt-0.5" style={{ fontFamily: "'Manrope', sans-serif" }}>
+                  Invoices for your subscription, from Razorpay
+                </p>
+              </div>
+            </div>
+            {invoicesQuery.isLoading ? (
+              <p className="text-sm text-muted-foreground">Loading…</p>
+            ) : invoicesQuery.isError ? (
+              <p className="text-sm text-destructive" role="alert">{(invoicesQuery.error as Error).message}</p>
+            ) : (invoicesQuery.data ?? []).length === 0 ? (
+              <p className="text-sm text-muted-foreground">No payments yet.</p>
+            ) : (
+              <ul className="divide-y divide-border/60">
+                {(invoicesQuery.data ?? []).map((inv) => (
+                  <li key={inv.id} className="flex items-center gap-4 py-3 text-sm" style={{ fontFamily: "'Manrope', sans-serif" }}>
+                    <span className="flex-1">{formatDate(inv.date)}</span>
+                    <span className="font-semibold tabular-nums" style={{ fontFamily: "'DM Mono', monospace" }}>
+                      {inv.currency === "INR" ? "₹" : `${inv.currency} `}{inv.amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                    <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${inv.status === "paid" ? "bg-emerald-100 text-emerald-700" : "bg-muted text-muted-foreground"}`}>
+                      {inv.status}
+                    </span>
+                    {inv.url ? (
+                      <a href={inv.url} target="_blank" rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 hover:underline"
+                        aria-label={`Open invoice from ${formatDate(inv.date)}`}>
+                        Invoice <ExternalLink className="w-3 h-3" />
+                      </a>
+                    ) : <span className="w-14" />}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Upgrade Modal (Free users) */}
-      <UpgradeModal open={upgradeOpen} onOpenChange={setUpgradeOpen} />
 
       {/* Cancel Confirmation Dialog */}
       <AlertDialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>

@@ -11,6 +11,7 @@ import { useProjects, useDeductions, useCurrencySettings, useUpdateProject, useU
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { UpgradeModal } from "@/components/upgrade-modal";
+import { BackupRestore } from "@/components/backup-restore";
 import { UpworkSyncKey } from "@/components/upwork-sync-key";
 import { motion } from "framer-motion";
 import { EASE_OUT_EXPO } from "@/lib/animations";
@@ -332,15 +333,6 @@ export default function Settings() {
     return () => clearInterval(tick);
   }, [lastRateUpdated]);
 
-  const handleExport = () => {
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify({ projects, deductions, currency, entries }));
-    const a = document.createElement("a");
-    a.href = dataStr;
-    a.download = "timeflow_backup.json";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  };
 
   const hourlyProjects = projectForm.watch("projects").filter(p => p.type === "hourly" || !p.type);
   const fixedProjects = projectForm.watch("projects").filter(p => p.type === "fixed");
@@ -715,14 +707,8 @@ export default function Settings() {
       {/* ── Data tab ── */}
       {tab === "data" && (
         <motion.div {...fade(2)}>
-          <SectionCard title="Backup & Restore" description="Export your data as JSON for safekeeping.">
-            <motion.button onClick={handleExport}
-              whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
-              data-testid="button-export"
-              className="flex items-center gap-2 px-5 h-10 rounded-xl text-xs font-semibold border border-border hover:bg-muted transition-colors"
-              style={{ fontFamily: "'Manrope', sans-serif" }}>
-              <Download className="w-3.5 h-3.5" /> Export Data
-            </motion.button>
+          <SectionCard title="Backup & Restore" description="Download all your data, or add back records from a backup file.">
+            <BackupRestore />
           </SectionCard>
           <div className="mt-6">
             <SectionCard
